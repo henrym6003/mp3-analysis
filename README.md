@@ -32,6 +32,10 @@ curl -F "file=@fixtures/sample.mp3" http://localhost:3000/file-upload
 # {"frameCount":6089}
 ```
 
+`/file-upload` requires a `Content-Length` header (curl, browsers and most HTTP clients send it
+automatically; a chunked upload without one gets a 411) so an oversize upload is rejected before
+any of the body is read.
+
 A second endpoint, `POST /file-upload-v1`, is the earlier implementation (it writes the
 upload to a temp file first). It returns identical results and is kept for comparison;
 see `README-decisions.md`.

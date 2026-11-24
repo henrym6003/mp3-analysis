@@ -40,11 +40,10 @@ export async function buildApp(
 ): Promise<FastifyInstance> {
   const app = Fastify({ logger: options.logger ?? false });
 
+  const maxUploadBytes = options.maxUploadBytes ?? DEFAULT_MAX_UPLOAD_BYTES;
+
   await app.register(multipart, {
-    limits: {
-      files: 1,
-      fileSize: options.maxUploadBytes ?? DEFAULT_MAX_UPLOAD_BYTES,
-    },
+    limits: { files: 1, fileSize: maxUploadBytes },
   });
 
   app.setErrorHandler((error, request, reply) => {
@@ -53,7 +52,7 @@ export async function buildApp(
     return reply.status(statusCode).send({ error: message });
   });
 
-  await app.register(fileUploadRoute);
+  await app.register(fileUploadRoute, { maxUploadBytes });
   await app.register(fileUploadV1Route);
   return app;
 }

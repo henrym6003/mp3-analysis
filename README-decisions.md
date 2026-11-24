@@ -112,4 +112,34 @@ As a fallback and as a reference to compare against while iterating on the strea
 
 ---
 
+## 3. Require `Content-Length` on `/file-upload`; reject oversize early, keep streaming cutoff as fallback
+
+**Where:** the `onRequest` hook in `src/routes/fileUpload.ts`. `/file-upload-v1` is left as it was.
+
+### What it does
+1. **No `Content-Length`** (e.g. chunked transfer encoding): `411 Length Required`.
+2. **`Content-Length` over the limit:** `413` before any of the body is read. The response also
+   sets `Connection: close`, so we don't keep reading and discarding a huge body just to reuse
+   the socket.
+3. **Otherwise** the upload streams as before, and the multipart plugin still cuts the file off at
+   `MAX_UPLOAD_MB` (the fallback), giving a `413` if it was exceeded.
+
+### Why
+- An oversize upload is rejected in about a millisecond instead of after reading 200 MB.
+- It shortens how long a bad request can hold a connection open (see decision 1).
+
+### Details and trade-offs
+- **Content-Length is the whole body, not the file.** It includes multipart boundaries and part
+  headers (a few hundred bytes), so the early check allows `MULTIPART_OVERHEAD_ALLOWANCE`
+  (8 KiB) of slack. Otherwise a file just under the limit would be wrongly rejected.
+- **So the fallback still matters.** A file between `MAX_UPLOAD_MB` and `MAX_UPLOAD_MB + 8 KiB`
+  passes the early check, and only the streaming cutoff catches it. (A client cannot simply lie
+  with a small `Content-Length`: Node's HTTP parser ends the body at the declared length.)
+- **Chunked uploads are no longer accepted** on this endpoint. Almost all file-upload clients
+  send a length, but a streaming client that does not know the size upfront must buffer or use v1.
+- **It does not fix the timeout gap.** A client can still declare 150 MB and then send it very
+  slowly, so `requestTimeout` / `connectionTimeout` are still worth setting.
+
+---
+
 <!-- Add further decisions below, using the same shape: What / Why / Trade-offs. -->
