@@ -1,12 +1,6 @@
-import { randomUUID } from 'node:crypto';
-import { createWriteStream } from 'node:fs';
-import { mkdtemp, open, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { pipeline } from 'node:stream/promises';
 import type { FastifyInstance } from 'fastify';
 import { HttpError } from '../httpError.js';
-import { countFrames, fileHandleSource } from '../mp3/frameCounter.js';
+import { Mp3FrameStreamCounter } from '../mp3/streamingCounter.js';
 
 interface FrameCountResponse {
   frameCount: number;
@@ -16,8 +10,8 @@ interface FrameCountResponse {
  * POST /file-upload: accepts one multipart file field and responds with the
  * number of MPEG-1 Layer III frames in it.
  *
- * The upload is streamed to a temp file (not buffered in memory) and then
- * parsed with random-access reads, so memory use stays flat for large files.
+ * The upload is counted as it streams in: nothing is written to disk and
+ * memory use is constant. (The temp-file version lives on at /file-upload-v1.)
  */
 export async function fileUploadRoute(app: FastifyInstance): Promise<void> {
   app.post<{ Reply: FrameCountResponse }>('/file-upload', async (request) => {
@@ -26,24 +20,16 @@ export async function fileUploadRoute(app: FastifyInstance): Promise<void> {
       throw new HttpError(400, 'No file uploaded');
     }
 
-    const dir = await mkdtemp(join(tmpdir(), 'mp3-upload-'));
-    const path = join(dir, randomUUID());
-    try {
-      await pipeline(upload.file, createWriteStream(path));
-      // The multipart plugin cuts the stream off at the size limit rather than failing.
-      if (upload.file.truncated) {
-        throw new HttpError(413, 'File is too large');
-      }
-
-      const handle = await open(path, 'r');
-      try {
-        const frameCount = await countFrames(await fileHandleSource(handle));
-        return { frameCount };
-      } finally {
-        await handle.close();
-      }
-    } finally {
-      await rm(dir, { recursive: true, force: true });
+    const counter = new Mp3FrameStreamCounter();
+    // `for await` applies backpressure: we only pull the next chunk when ready.
+    for await (const chunk of upload.file) {
+      counter.push(chunk as Buffer);
     }
+    // The multipart plugin cuts the stream off at the size limit rather than failing.
+    if (upload.file.truncated) {
+      throw new HttpError(413, 'File is too large');
+    }
+
+    return { frameCount: counter.finish() };
   });
 }

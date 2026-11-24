@@ -32,6 +32,10 @@ curl -F "file=@fixtures/sample.mp3" http://localhost:3000/file-upload
 # {"frameCount":6089}
 ```
 
+A second endpoint, `POST /file-upload-v1`, is the earlier implementation (it writes the
+upload to a temp file first). It returns identical results and is kept for comparison;
+see `README-decisions.md`.
+
 Errors are JSON in the form `{ "error": "..." }`:
 
 | Status | When                                             |
@@ -62,13 +66,17 @@ Verification: the sample file's Xing header reports 6089 frames, and macOS
 5. A leading Xing/Info/VBRI frame holds metadata, not audio, so it is not counted
    (this is what mediainfo does too).
 
-Layout: `src/mp3/header.ts` (header decoding), `src/mp3/frameCounter.ts` (walking the file),
-`src/routes/fileUpload.ts` (endpoint), `src/app.ts` (Fastify setup and error mapping).
+Layout: `src/mp3/header.ts` (header decoding), `src/mp3/tags.ts` (ID3 / Xing helpers),
+`src/mp3/streamingCounter.ts` (incremental counter used by `/file-upload`),
+`src/mp3/frameCounter.ts` (file-based counter used by `/file-upload-v1`),
+`src/routes/` (endpoints), `src/app.ts` (Fastify setup and error mapping).
 
 ## Scalability
 
-Uploads are streamed to a temp file and parsed with windowed random-access reads (64 KB),
-so memory use stays flat regardless of file size. The temp file is deleted afterwards.
+`/file-upload` counts frames _as the upload streams in_: nothing is written to disk and memory
+use is constant whatever the file size (only ~200 bytes of parser state plus the current chunk).
+`/file-upload-v1` instead streams to a temp file and parses it with windowed random-access
+reads; memory is also flat, but it costs disk space and a write-then-read round trip.
 
 ## With more time
 
@@ -76,5 +84,5 @@ so memory use stays flat regardless of file size. The temp file is deleted after
   to make re-sync robust against false positives in corrupt files or trailing APE tags.
 - Support MPEG-2/2.5 and other layers (out of scope here).
 - Use the Xing frame count as a fast path/cross-check for VBR files.
-- Stream-parse during upload instead of after, to avoid the temp file.
+- Reject non-MP3 uploads early (e.g. no frame within the first few hundred KB) instead of scanning the whole body.
 - Rate limiting, request timeouts, and a Dockerfile.

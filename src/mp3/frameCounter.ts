@@ -1,6 +1,14 @@
 import type { FileHandle } from 'node:fs/promises';
 import { InvalidMp3Error } from './errors.js';
 import { HEADER_SIZE, parseFrameHeader, type FrameHeader } from './header.js';
+import {
+  ID3V1_SIZE,
+  ID3V2_HEADER_SIZE,
+  METADATA_PROBE_LENGTH,
+  containsMetadataTag,
+  isId3v1Tag,
+  parseId3v2TagSize,
+} from './tags.js';
 
 /** Random-access byte source, so the parser never needs the whole file in memory. */
 export interface ByteSource {
@@ -9,14 +17,7 @@ export interface ByteSource {
   read(position: number, length: number): Promise<Uint8Array>;
 }
 
-const ID3V2_HEADER_SIZE = 10;
-const ID3V1_SIZE = 128;
 const CHUNK_SIZE = 64 * 1024;
-
-/** MPEG-1 side info is 32 bytes (stereo) or 17 bytes (mono), after the header. */
-const SIDE_INFO_STEREO = 32;
-const SIDE_INFO_MONO = 17;
-const METADATA_TAGS = ['Xing', 'Info', 'VBRI'];
 
 export function bufferSource(buffer: Uint8Array): ByteSource {
   return {
@@ -69,48 +70,24 @@ class WindowedReader {
 
 /** Size in bytes of a leading ID3v2 tag (0 if there is none). */
 async function id3v2TagSize(reader: WindowedReader): Promise<number> {
-  const head = await reader.read(0, ID3V2_HEADER_SIZE);
-  const isId3 =
-    head.length === ID3V2_HEADER_SIZE &&
-    head[0] === 0x49 &&
-    head[1] === 0x44 &&
-    head[2] === 0x33; // "ID3"
-  if (!isId3) return 0;
-
-  // Size is 4 "syncsafe" bytes: 7 usable bits each, high bit always 0.
-  const sizeBytes = [head[6], head[7], head[8], head[9]] as number[];
-  const tagBody = sizeBytes.reduce((acc, b) => (acc << 7) | (b & 0x7f), 0);
-  const hasFooter = ((head[5] ?? 0) & 0x10) !== 0;
-  return ID3V2_HEADER_SIZE + tagBody + (hasFooter ? 10 : 0);
+  return parseId3v2TagSize(await reader.read(0, ID3V2_HEADER_SIZE));
 }
 
 /** End of audio data: excludes a trailing 128-byte ID3v1 tag ("TAG...") if present. */
 async function audioEnd(reader: WindowedReader, size: number): Promise<number> {
   if (size < ID3V1_SIZE) return size;
   const tail = await reader.read(size - ID3V1_SIZE, 3);
-  const hasId3v1 = tail[0] === 0x54 && tail[1] === 0x41 && tail[2] === 0x47; // "TAG"
-  return hasId3v1 ? size - ID3V1_SIZE : size;
+  return isId3v1Tag(tail) ? size - ID3V1_SIZE : size;
 }
 
-/**
- * Encoders often put a Xing/Info (or VBRI) frame first. It looks like a normal
- * frame but carries no audio, and tools like mediainfo don't count it.
- */
+/** True if the frame at `position` is a Xing/Info/VBRI metadata frame (see tags.ts). */
 async function isMetadataFrame(
   reader: WindowedReader,
   position: number,
   header: FrameHeader,
 ): Promise<boolean> {
-  const sideInfo = header.isMono ? SIDE_INFO_MONO : SIDE_INFO_STEREO;
-  // Xing/Info follow the side info; VBRI always sits 32 bytes after the header.
-  const offsets = [HEADER_SIZE + sideInfo, HEADER_SIZE + SIDE_INFO_STEREO];
-  for (const offset of offsets) {
-    const bytes = await reader.read(position + offset, 4);
-    if (METADATA_TAGS.includes(Buffer.from(bytes).toString('latin1'))) {
-      return true;
-    }
-  }
-  return false;
+  const bytes = await reader.read(position, METADATA_PROBE_LENGTH);
+  return containsMetadataTag(bytes, header);
 }
 
 /**

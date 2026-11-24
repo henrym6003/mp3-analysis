@@ -3,6 +3,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import { HttpError } from './httpError.js';
 import { InvalidMp3Error } from './mp3/errors.js';
 import { fileUploadRoute } from './routes/fileUpload.js';
+import { fileUploadV1Route } from './routes/fileUploadV1.js';
 
 export interface AppOptions {
   /** Maximum accepted upload size in bytes. */
@@ -53,5 +54,6 @@ export async function buildApp(
   });
 
   await app.register(fileUploadRoute);
+  await app.register(fileUploadV1Route);
   return app;
 }

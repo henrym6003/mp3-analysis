@@ -19,7 +19,8 @@ const multipartHeaders = {
   'content-type': `multipart/form-data; boundary=${BOUNDARY}`,
 };
 
-describe('POST /file-upload', () => {
+/** v1 (temp file) and the current streaming implementation must behave identically. */
+describe.each(['/file-upload', '/file-upload-v1'])('POST %s', (url) => {
   let app: FastifyInstance;
 
   beforeAll(async () => {
@@ -31,7 +32,7 @@ describe('POST /file-upload', () => {
     const sample = await readFile('fixtures/sample.mp3');
     const response = await app.inject({
       method: 'POST',
-      url: '/file-upload',
+      url,
       headers: multipartHeaders,
       payload: multipartBody('sample.mp3', sample),
     });
@@ -44,7 +45,7 @@ describe('POST /file-upload', () => {
   it('returns 400 when the file is not an MP3', async () => {
     const response = await app.inject({
       method: 'POST',
-      url: '/file-upload',
+      url,
       headers: multipartHeaders,
       payload: multipartBody('notes.txt', Buffer.from('hello world')),
     });
@@ -58,7 +59,7 @@ describe('POST /file-upload', () => {
   it('returns 400 when no file is attached', async () => {
     const response = await app.inject({
       method: 'POST',
-      url: '/file-upload',
+      url,
       headers: multipartHeaders,
       payload: `--${BOUNDARY}--\r\n`,
     });
@@ -70,7 +71,7 @@ describe('POST /file-upload', () => {
   it('returns 415 when the request is not multipart', async () => {
     const response = await app.inject({
       method: 'POST',
-      url: '/file-upload',
+      url,
       payload: { hello: 'world' },
     });
 
@@ -81,7 +82,7 @@ describe('POST /file-upload', () => {
   it('returns 413 when the file exceeds the upload limit', async () => {
     const response = await app.inject({
       method: 'POST',
-      url: '/file-upload',
+      url,
       headers: multipartHeaders,
       payload: multipartBody('big.mp3', Buffer.alloc(3 * 1024 * 1024)),
     });
