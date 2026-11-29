@@ -2,22 +2,11 @@ import { readFile } from 'node:fs/promises';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
-
-const BOUNDARY = '----test-boundary';
-
-function multipartBody(filename: string, content: Buffer): Buffer {
-  return Buffer.concat([
-    Buffer.from(
-      `--${BOUNDARY}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\nContent-Type: audio/mpeg\r\n\r\n`,
-    ),
-    content,
-    Buffer.from(`\r\n--${BOUNDARY}--\r\n`),
-  ]);
-}
-
-const multipartHeaders = {
-  'content-type': `multipart/form-data; boundary=${BOUNDARY}`,
-};
+import {
+  BOUNDARY,
+  multipartBody,
+  multipartHeaders,
+} from './helpers/multipart.js';
 
 /** v1 (temp file) and the current streaming implementation must behave identically. */
 describe.each(['/file-upload', '/file-upload-v1'])('POST %s', (url) => {
@@ -34,7 +23,7 @@ describe.each(['/file-upload', '/file-upload-v1'])('POST %s', (url) => {
       method: 'POST',
       url,
       headers: multipartHeaders,
-      payload: multipartBody('sample.mp3', sample),
+      payload: multipartBody(sample, 'sample.mp3'),
     });
 
     expect(response.statusCode).toBe(200);
@@ -47,7 +36,7 @@ describe.each(['/file-upload', '/file-upload-v1'])('POST %s', (url) => {
       method: 'POST',
       url,
       headers: multipartHeaders,
-      payload: multipartBody('notes.txt', Buffer.from('hello world')),
+      payload: multipartBody(Buffer.from('hello world'), 'notes.txt'),
     });
 
     expect(response.statusCode).toBe(400);
@@ -101,7 +90,7 @@ describe.each(['/file-upload', '/file-upload-v1'])('POST %s', (url) => {
       method: 'POST',
       url,
       headers: multipartHeaders,
-      payload: multipartBody('big.mp3', Buffer.alloc(3 * 1024 * 1024)),
+      payload: multipartBody(Buffer.alloc(3 * 1024 * 1024), 'big.mp3'),
     });
 
     expect(response.statusCode).toBe(413);

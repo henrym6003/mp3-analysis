@@ -2,18 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { Writable } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
-
-const BOUNDARY = '----test-boundary';
-
-function multipartBody(content: Buffer): Buffer {
-  return Buffer.concat([
-    Buffer.from(
-      `--${BOUNDARY}\r\nContent-Disposition: form-data; name="file"; filename="a.mp3"\r\nContent-Type: audio/mpeg\r\n\r\n`,
-    ),
-    content,
-    Buffer.from(`\r\n--${BOUNDARY}--\r\n`),
-  ]);
-}
+import { BOUNDARY, multipartBody } from './helpers/multipart.js';
 
 describe.each(['/file-upload', '/file-upload-v1'])(
   'request log for %s',

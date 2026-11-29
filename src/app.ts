@@ -8,6 +8,10 @@ import { fileUploadV1Route } from './routes/fileUploadV1.js';
 export interface AppOptions {
   /** Maximum accepted upload size in MB (1 MB = 1024 * 1024 bytes). Defaults to DEFAULT_MAX_UPLOAD_MB. */
   maxUploadMb?: number;
+  /** Drop a connection that sends no bytes for this long (stalled uploads). Defaults to DEFAULT_CONNECTION_TIMEOUT_MS. */
+  connectionTimeoutMs?: number;
+  /** Maximum time for a whole request, e.g. a slow upload. Defaults to DEFAULT_REQUEST_TIMEOUT_MS. */
+  requestTimeoutMs?: number;
   logger?: boolean;
   /** Where log lines are written (defaults to stdout). Mainly for tests. */
   logStream?: NodeJS.WritableStream;
@@ -30,6 +34,14 @@ const toMb = (bytes: number): number =>
 
 /** The one place the default upload limit is defined. */
 export const DEFAULT_MAX_UPLOAD_MB = 200;
+
+/**
+ * Fastify's own defaults are 0 (no limit), which lets a stalled or very slow
+ * client hold a connection open forever. See README-decisions.md.
+ * 5 minutes fits a 200 MB upload on a 10 Mbps connection (about 2.7 minutes).
+ */
+export const DEFAULT_REQUEST_TIMEOUT_MS = 5 * 60 * 1000;
+export const DEFAULT_CONNECTION_TIMEOUT_MS = 60 * 1000;
 
 /** Maps known failures to a status code + friendly message. */
 function toHttpError(error: unknown): { statusCode: number; message: string } {
@@ -65,6 +77,9 @@ export async function buildApp(
   const maxUploadBytes = maxUploadMb * BYTES_PER_MB;
 
   const app = Fastify({
+    connectionTimeout:
+      options.connectionTimeoutMs ?? DEFAULT_CONNECTION_TIMEOUT_MS,
+    requestTimeout: options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
     logger: options.logger
       ? {
           ...(options.logStream && { stream: options.logStream }),

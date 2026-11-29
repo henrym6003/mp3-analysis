@@ -1,10 +1,16 @@
 import { buildApp } from './app.js';
+import { parseMaxUploadMb } from './config.js';
 
 const port = Number(process.env.PORT ?? 3000);
+
 // When MAX_UPLOAD_MB is unset, buildApp applies its own default.
-const maxUploadMb = process.env.MAX_UPLOAD_MB
-  ? Number(process.env.MAX_UPLOAD_MB)
-  : undefined;
+let maxUploadMb: number | undefined;
+try {
+  maxUploadMb = parseMaxUploadMb(process.env.MAX_UPLOAD_MB);
+} catch (error) {
+  console.error((error as Error).message);
+  process.exit(1);
+}
 
 const app = await buildApp({ logger: true, maxUploadMb });
 

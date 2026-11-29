@@ -2,21 +2,11 @@ import { Readable } from 'node:stream';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
+import { multipartBody, multipartHeaders } from './helpers/multipart.js';
 
-const BOUNDARY = '----test-boundary';
 const MAX_BYTES = 1024 * 1024;
 
-function multipartBody(content: Buffer): Buffer {
-  return Buffer.concat([
-    Buffer.from(
-      `--${BOUNDARY}\r\nContent-Disposition: form-data; name="file"; filename="a.mp3"\r\nContent-Type: audio/mpeg\r\n\r\n`,
-    ),
-    content,
-    Buffer.from(`\r\n--${BOUNDARY}--\r\n`),
-  ]);
-}
-
-const headers = { 'content-type': `multipart/form-data; boundary=${BOUNDARY}` };
+const headers = multipartHeaders;
 
 /** The early Content-Length checks only apply to /file-upload (v1 is frozen). */
 describe('POST /file-upload Content-Length handling', () => {
@@ -41,6 +31,23 @@ describe('POST /file-upload Content-Length handling', () => {
     });
     expect(response.headers.connection).toBe('close');
   });
+
+  it.each(['-5', '1.5', 'abc'])(
+    'returns 400 for an invalid Content-Length (%s)',
+    async (value) => {
+      const response = await app.inject({
+        method: 'POST',
+        url: '/file-upload',
+        headers: { ...headers, 'content-length': value },
+        payload: multipartBody(Buffer.alloc(100)),
+      });
+
+      expect(response.statusCode).toBe(400);
+      expect(response.json()).toEqual({
+        error: 'Invalid Content-Length header',
+      });
+    },
+  );
 
   it('returns 413 straight away when Content-Length is over the limit', async () => {
     const response = await app.inject({

@@ -40,7 +40,6 @@ export const fileUploadRoute: FastifyPluginAsync<
     {
       onRequest: async (request, reply) => {
         const header = request.headers['content-length'];
-        const contentLength = header === undefined ? NaN : Number(header);
 
         // Close the connection after rejecting so we don't keep reading (and
         // discarding) a huge body just to reuse the socket.
@@ -49,8 +48,12 @@ export const fileUploadRoute: FastifyPluginAsync<
           return new HttpError(statusCode, message);
         };
 
-        if (!Number.isFinite(contentLength)) {
+        if (header === undefined) {
           throw reject(411, 'Content-Length header is required');
+        }
+        const contentLength = Number(header);
+        if (!Number.isInteger(contentLength) || contentLength < 0) {
+          throw reject(400, 'Invalid Content-Length header');
         }
         if (contentLength > maxUploadBytes + MULTIPART_OVERHEAD_ALLOWANCE) {
           throw reject(413, 'File is too large');
@@ -66,7 +69,7 @@ export const fileUploadRoute: FastifyPluginAsync<
       const counter = new Mp3FrameStreamCounter();
       // `for await` applies backpressure: we only pull the next chunk when ready.
       for await (const chunk of upload.file) {
-        counter.push(chunk as Buffer);
+        counter.push(chunk);
       }
       // Fallback limit: the plugin cuts the stream off at the limit rather than failing.
       if (upload.file.truncated) {
