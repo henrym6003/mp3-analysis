@@ -135,8 +135,8 @@ reads; memory is also flat, but it costs disk space and a write-then-read round 
 ## With more time
 
 - Validate frame continuity (require a few consecutive valid headers before trusting a sync)
-  to make re-sync robust against false positives in corrupt files or trailing APE tags.
-- Support MPEG-2/2.5 and other layers (out of scope here).
-- Use the Xing frame count as a fast path/cross-check for VBR files.
-- Reject non-MP3 uploads early (e.g. no frame within the first few hundred KB) instead of scanning the whole body.
-- Rate limiting, graceful shutdown on SIGTERM, and a Dockerfile.
+  to make re-sync robust against false positives in corrupt files or trailing APE tags. ([#3](https://github.com/henrym6003/mp3-analysis/issues/3))
+- Support MPEG-2/2.5 and other layers (out of scope here). ([#4](https://github.com/henrym6003/mp3-analysis/issues/4))
+- Use the Xing frame count as a fast path/cross-check for VBR files. ([#5](https://github.com/henrym6003/mp3-analysis/issues/5))
+- Reject non-MP3 uploads early (e.g. no frame within the first few hundred KB) instead of scanning the whole body. ([#6](https://github.com/henrym6003/mp3-analysis/issues/6))
+- Rate limiting, graceful shutdown on SIGTERM, and a Dockerfile. ([#7](https://github.com/henrym6003/mp3-analysis/issues/7))
