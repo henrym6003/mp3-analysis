@@ -1,6 +1,6 @@
 # MP3 Frame Counter
 
-A small TypeScript API with one endpoint, `POST /file-upload`, that accepts an MP3
+A small TypeScript API whose main endpoint, `POST /file-upload`, accepts an MP3
 (MPEG-1 Layer III) and responds with the number of audio frames in it:
 
 ```json
@@ -24,6 +24,11 @@ npm run build && npm start
 ```
 
 Configuration (environment variables): `PORT` (default `3000`), `MAX_UPLOAD_MB` (default `200`).
+`MAX_UPLOAD_MB` must be a positive number; anything else (`abc`, `0`, `-1`) makes the server exit at
+startup with a clear message.
+
+Timeouts (set in `src/app.ts`): a connection that sends no bytes for 60 seconds is dropped, and a
+whole request may take at most 5 minutes (enough for a 200 MB upload on a 10 Mbps connection).
 
 To try a different upload limit, set `MAX_UPLOAD_MB` when starting. For example, a 1 MB limit
 (handy for seeing the 413 responses; the sample file is 1.39 MB, so it gets rejected):
@@ -56,12 +61,12 @@ see `README-decisions.md`.
 
 Errors are JSON in the form `{ "error": "..." }`:
 
-| Status | When                                             |
-| ------ | ------------------------------------------------ |
-| 400    | No file attached, or no MP3 frames found in file |
-| 411    | No `Content-Length` header (`/file-upload` only) |
-| 413    | File larger than `MAX_UPLOAD_MB`                 |
-| 415    | Request is not `multipart/form-data`             |
+| Status | When                                                               |
+| ------ | ------------------------------------------------------------------ |
+| 400    | No file attached, no MP3 frames found, or invalid `Content-Length` |
+| 411    | No `Content-Length` header (`/file-upload` only)                   |
+| 413    | File larger than `MAX_UPLOAD_MB`                                   |
+| 415    | Request is not `multipart/form-data`                               |
 
 ## Logs
 
@@ -86,6 +91,10 @@ apply are left out, for example:
 "res":{"statusCode":400,"fileSizeMb":0,"maxUploadMb":200}   not an MP3 (a tiny file rounds to 0)
 "res":{"statusCode":413,"maxUploadMb":1}                    rejected early from Content-Length, body never read
 ```
+
+Two more cases to know about: a `413` from a file that streamed past the limit (a small
+`Content-Length`, then more data than the limit) also has no `fileSizeMb`, so it looks like the early
+`413` above; and a `400` for "No file uploaded" has no `fileSizeMb` either, because no file was read.
 
 Logging is on when running the server (`npm run dev` / `npm start`) and off in the tests.
 
@@ -130,4 +139,4 @@ reads; memory is also flat, but it costs disk space and a write-then-read round 
 - Support MPEG-2/2.5 and other layers (out of scope here).
 - Use the Xing frame count as a fast path/cross-check for VBR files.
 - Reject non-MP3 uploads early (e.g. no frame within the first few hundred KB) instead of scanning the whole body.
-- Rate limiting, request timeouts, and a Dockerfile.
+- Rate limiting, graceful shutdown on SIGTERM, and a Dockerfile.
