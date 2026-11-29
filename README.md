@@ -25,6 +25,15 @@ npm run build && npm start
 
 Configuration (environment variables): `PORT` (default `3000`), `MAX_UPLOAD_MB` (default `200`).
 
+To try a different upload limit, set `MAX_UPLOAD_MB` when starting. For example, a 1 MB limit
+(handy for seeing the 413 responses; the sample file is 1.39 MB, so it gets rejected):
+
+```bash
+MAX_UPLOAD_MB=1 npm run dev
+```
+
+(Inline `VAR=value` syntax works on macOS/Linux shells; on Windows set the variable first.)
+
 ## Try it
 
 ```bash
@@ -50,6 +59,7 @@ Errors are JSON in the form `{ "error": "..." }`:
 | Status | When                                             |
 | ------ | ------------------------------------------------ |
 | 400    | No file attached, or no MP3 frames found in file |
+| 411    | No `Content-Length` header (`/file-upload` only) |
 | 413    | File larger than `MAX_UPLOAD_MB`                 |
 | 415    | Request is not `multipart/form-data`             |
 
