@@ -63,6 +63,32 @@ Errors are JSON in the form `{ "error": "..." }`:
 | 413    | File larger than `MAX_UPLOAD_MB`                 |
 | 415    | Request is not `multipart/form-data`             |
 
+## Logs
+
+The server writes one JSON log line per request to stdout (Fastify's built-in pino logger).
+When a request finishes, the `request completed` line has a `res` object with the result:
+
+```text
+{"level":30,"time":1795958716119,"pid":51555,"hostname":"mac.lan","reqId":"req-1","res":{"statusCode":200,"frameCount":6089,"fileSizeMb":1.39,"maxUploadMb":200},"responseTime":10.32,"msg":"request completed"}
+```
+
+| `res` field   | Meaning                                                                    |
+| ------------- | -------------------------------------------------------------------------- |
+| `statusCode`  | HTTP status returned                                                       |
+| `frameCount`  | Frames counted (only on success)                                           |
+| `fileSizeMb`  | Size of the uploaded file, 2 decimals (only once the whole file was read)  |
+| `maxUploadMb` | The configured limit (`MAX_UPLOAD_MB`), so `fileSizeMb` is easy to compare |
+
+`fileSizeMb` and `maxUploadMb` use the same unit (1 MB = 1024 × 1024 bytes). Fields that don't
+apply are left out, for example:
+
+```text
+"res":{"statusCode":400,"fileSizeMb":0,"maxUploadMb":200}   not an MP3 (a tiny file rounds to 0)
+"res":{"statusCode":413,"maxUploadMb":1}                    rejected early from Content-Length, body never read
+```
+
+Logging is on when running the server (`npm run dev` / `npm start`) and off in the tests.
+
 ## Test and check
 
 ```bash
