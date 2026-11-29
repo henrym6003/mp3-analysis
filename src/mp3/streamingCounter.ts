@@ -28,6 +28,7 @@ const EMPTY = Buffer.alloc(0);
  */
 export class Mp3FrameStreamCounter {
   private frames = 0;
+  private bytes = 0;
   private finished = false;
 
   /** Last <= 128 bytes received; only fed to the parser once more data follows. */
@@ -46,6 +47,7 @@ export class Mp3FrameStreamCounter {
   push(chunk: Uint8Array): void {
     if (this.finished) throw new Error('push() called after finish()');
     const data = Buffer.from(chunk.buffer, chunk.byteOffset, chunk.length);
+    this.bytes += data.length;
 
     // Hold back the last 128 bytes; everything before them is safe to parse.
     if (data.length >= ID3V1_SIZE) {
@@ -61,6 +63,11 @@ export class Mp3FrameStreamCounter {
     } else {
       this.tail = combined;
     }
+  }
+
+  /** Total bytes pushed so far (the file size once the stream has ended). */
+  get bytesReceived(): number {
+    return this.bytes;
   }
 
   /** Ends the stream and returns the frame count. Throws if no frames were found. */

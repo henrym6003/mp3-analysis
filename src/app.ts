@@ -6,12 +6,30 @@ import { fileUploadRoute } from './routes/fileUpload.js';
 import { fileUploadV1Route } from './routes/fileUploadV1.js';
 
 export interface AppOptions {
-  /** Maximum accepted upload size in bytes. */
-  maxUploadBytes?: number;
+  /** Maximum accepted upload size in MB (1 MB = 1024 * 1024 bytes). Defaults to DEFAULT_MAX_UPLOAD_MB. */
+  maxUploadMb?: number;
   logger?: boolean;
+  /** Where log lines are written (defaults to stdout). Mainly for tests. */
+  logStream?: NodeJS.WritableStream;
 }
 
-const DEFAULT_MAX_UPLOAD_BYTES = 200 * 1024 * 1024;
+declare module 'fastify' {
+  interface FastifyReply {
+    /** Set by the upload routes so the request log can include the result. */
+    frameCount?: number;
+    /** Size of the uploaded file, once known. */
+    fileSizeBytes?: number;
+  }
+}
+
+const BYTES_PER_MB = 1024 * 1024;
+
+/** Megabytes (1024 * 1024 bytes, same unit as MAX_UPLOAD_MB), to 2 decimals. */
+const toMb = (bytes: number): number =>
+  Math.round((bytes / BYTES_PER_MB) * 100) / 100;
+
+/** The one place the default upload limit is defined. */
+export const DEFAULT_MAX_UPLOAD_MB = 200;
 
 /** Maps known failures to a status code + friendly message. */
 function toHttpError(error: unknown): { statusCode: number; message: string } {
@@ -21,16 +39,21 @@ function toHttpError(error: unknown): { statusCode: number; message: string } {
   if (error instanceof InvalidMp3Error) {
     return { statusCode: 400, message: error.message };
   }
-  const { code } = error as { code?: string };
+  const { code, statusCode } = error as { code?: string; statusCode?: number };
   switch (code) {
     case 'FST_REQ_FILE_TOO_LARGE':
       return { statusCode: 413, message: 'File is too large' };
     case 'FST_INVALID_MULTIPART_CONTENT_TYPE':
+    case 'FST_ERR_CTP_INVALID_MEDIA_TYPE': // e.g. a raw body: curl --data-binary
       return {
         statusCode: 415,
         message: 'Request must be multipart/form-data with a file field',
       };
     default:
+      // Other client errors raised by Fastify itself (bad headers, etc.) keep their 4xx.
+      if (statusCode !== undefined && statusCode >= 400 && statusCode < 500) {
+        return { statusCode, message: (error as Error).message };
+      }
       return { statusCode: 500, message: 'Internal server error' };
   }
 }
@@ -38,9 +61,32 @@ function toHttpError(error: unknown): { statusCode: number; message: string } {
 export async function buildApp(
   options: AppOptions = {},
 ): Promise<FastifyInstance> {
-  const app = Fastify({ logger: options.logger ?? false });
+  const maxUploadMb = options.maxUploadMb ?? DEFAULT_MAX_UPLOAD_MB;
+  const maxUploadBytes = maxUploadMb * BYTES_PER_MB;
 
-  const maxUploadBytes = options.maxUploadBytes ?? DEFAULT_MAX_UPLOAD_BYTES;
+  const app = Fastify({
+    logger: options.logger
+      ? {
+          ...(options.logStream && { stream: options.logStream }),
+          serializers: {
+            // Extends the `res` object of the "request completed" log line with
+            // the result, the file size and the configured upload limit.
+            res: (reply) => ({
+              statusCode: reply.statusCode,
+              ...(reply.frameCount !== undefined && {
+                frameCount: reply.frameCount,
+              }),
+              ...(reply.fileSizeBytes !== undefined && {
+                fileSizeMb: toMb(reply.fileSizeBytes),
+              }),
+              maxUploadMb,
+            }),
+          },
+        }
+      : false,
+  });
+  app.decorateReply('frameCount', undefined);
+  app.decorateReply('fileSizeBytes', undefined);
 
   await app.register(multipart, {
     limits: { files: 1, fileSize: maxUploadBytes },

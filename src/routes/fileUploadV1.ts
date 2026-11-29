@@ -24,7 +24,7 @@ interface FrameCountResponse {
 export async function fileUploadV1Route(app: FastifyInstance): Promise<void> {
   app.post<{ Reply: FrameCountResponse }>(
     '/file-upload-v1',
-    async (request) => {
+    async (request, reply) => {
       const upload = await request.file();
       if (!upload) {
         throw new HttpError(400, 'No file uploaded');
@@ -41,7 +41,10 @@ export async function fileUploadV1Route(app: FastifyInstance): Promise<void> {
 
         const handle = await open(path, 'r');
         try {
-          const frameCount = await countFrames(await fileHandleSource(handle));
+          const source = await fileHandleSource(handle);
+          reply.fileSizeBytes = source.size; // included in the request log
+          const frameCount = await countFrames(source);
+          reply.frameCount = frameCount; // included in the request log
           return { frameCount };
         } finally {
           await handle.close();

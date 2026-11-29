@@ -23,7 +23,7 @@ describe('POST /file-upload Content-Length handling', () => {
   let app: FastifyInstance;
 
   beforeAll(async () => {
-    app = await buildApp({ maxUploadBytes: MAX_BYTES });
+    app = await buildApp({ maxUploadMb: MAX_BYTES / (1024 * 1024) });
   });
   afterAll(() => app.close());
 

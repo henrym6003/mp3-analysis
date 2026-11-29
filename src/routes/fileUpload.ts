@@ -57,7 +57,7 @@ export const fileUploadRoute: FastifyPluginAsync<
         }
       },
     },
-    async (request) => {
+    async (request, reply) => {
       const upload = await request.file();
       if (!upload) {
         throw new HttpError(400, 'No file uploaded');
@@ -72,8 +72,11 @@ export const fileUploadRoute: FastifyPluginAsync<
       if (upload.file.truncated) {
         throw new HttpError(413, 'File is too large');
       }
+      reply.fileSizeBytes = counter.bytesReceived; // included in the request log
 
-      return { frameCount: counter.finish() };
+      const frameCount = counter.finish();
+      reply.frameCount = frameCount; // included in the request log
+      return { frameCount };
     },
   );
 };

@@ -24,7 +24,7 @@ describe.each(['/file-upload', '/file-upload-v1'])('POST %s', (url) => {
   let app: FastifyInstance;
 
   beforeAll(async () => {
-    app = await buildApp({ maxUploadBytes: 2 * 1024 * 1024 });
+    app = await buildApp({ maxUploadMb: 2 });
   });
   afterAll(() => app.close());
 
@@ -78,6 +78,23 @@ describe.each(['/file-upload', '/file-upload-v1'])('POST %s', (url) => {
     expect(response.statusCode).toBe(415);
     expect(response.json()).toHaveProperty('error');
   });
+
+  it.each(['application/x-www-form-urlencoded', 'text/plain', 'audio/mpeg'])(
+    'returns 415 for a raw %s body (not multipart)',
+    async (contentType) => {
+      const response = await app.inject({
+        method: 'POST',
+        url,
+        headers: { 'content-type': contentType },
+        payload: Buffer.from('raw bytes'),
+      });
+
+      expect(response.statusCode).toBe(415);
+      expect(response.json()).toEqual({
+        error: 'Request must be multipart/form-data with a file field',
+      });
+    },
+  );
 
   it('returns 413 when the file exceeds the upload limit', async () => {
     const response = await app.inject({

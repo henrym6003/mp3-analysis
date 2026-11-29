@@ -1,12 +1,12 @@
 import { buildApp } from './app.js';
 
 const port = Number(process.env.PORT ?? 3000);
-const maxUploadMb = Number(process.env.MAX_UPLOAD_MB ?? 200);
+// When MAX_UPLOAD_MB is unset, buildApp applies its own default.
+const maxUploadMb = process.env.MAX_UPLOAD_MB
+  ? Number(process.env.MAX_UPLOAD_MB)
+  : undefined;
 
-const app = await buildApp({
-  logger: true,
-  maxUploadBytes: maxUploadMb * 1024 * 1024,
-});
+const app = await buildApp({ logger: true, maxUploadMb });
 
 try {
   await app.listen({ port, host: '0.0.0.0' });

@@ -32,6 +32,11 @@ curl -F "file=@fixtures/sample.mp3" http://localhost:3000/file-upload
 # {"frameCount":6089}
 ```
 
+`-F` makes curl send a `multipart/form-data` request: it sets the `Content-Type` header
+(including the random boundary that separates the parts) and `Content-Length` for you, so don't
+set them by hand. `file=` is the form field name and `@` means "upload this file's contents".
+A raw body (`curl --data-binary @file.mp3`) is not multipart and gets a `415`.
+
 `/file-upload` requires a `Content-Length` header (curl, browsers and most HTTP clients send it
 automatically; a chunked upload without one gets a 411) so an oversize upload is rejected before
 any of the body is read.
