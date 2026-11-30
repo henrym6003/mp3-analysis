@@ -146,16 +146,37 @@ Both can be overridden through `buildApp` options. If the cap is raised, raise `
 
 ## 5. Only trust a frame when the next one lines up
 
-**Decision:** while searching for a frame (at the start of the audio, or after losing sync), a header only counts if the header right after the frame is valid too. Once a chain is confirmed, each next header is expected exactly at the end of the previous frame, with no further checking. A frame that ends exactly at the end of the file (or within 3 bytes of it) is accepted; one that would run past the end of the file cannot be confirmed and is treated as junk.
+**Decision:** while searching for a frame (at the start of the audio, or after losing sync), a header only counts if the next **two** headers are valid too, each exactly where the previous frame ends. Once a chain is confirmed, each next header is expected exactly at the end of the previous frame, with no further checking. A frame that ends exactly at the end of the file (or within 3 bytes of it) is accepted; one that would run past the end of the file cannot be confirmed and is treated as junk.
 
-**Why:** found by comparing with MediaInfo. A valid-looking header has odds of about 1 in 50,000 per byte position, so random or non-MP3 data contains one roughly every 50 KB. The old rule counted each as a frame, so 50 KB of random bytes could come back as a 200 with 2 frames where MediaInfo reports no audio, and by the same odds a 100 MB executable would be expected to produce around two thousand (estimated, not measured on the old code). Requiring the next header to line up drops the odds to roughly 1 in 2.5 billion per position.
+**Why:** found by comparing with MediaInfo. A valid-looking header has odds of about 1 in 50,000 per byte position, so random or non-MP3 data contains one roughly every 50 KB. The old rule counted each as a frame, so 50 KB of random bytes could come back as a 200 with 2 frames where MediaInfo reports no audio, and by the same odds a 100 MB executable would be expected to produce around two thousand (estimated, not measured on the old code). Requiring the next header to line up drops the odds to roughly 1 in 2.5 billion per position for random data.
+
+**Why two headers and not one:** testing with real files showed that MP3 bitstreams are not random. One real MPEG-2 file (about 560 KB) contained 129 MPEG-1-looking headers where random data would have about 11, and two of them lined up by chance 131 bytes apart, so it was counted as a 2-frame MP3. Requiring a third header rejects it. A 1200-byte slice of that file is kept as a regression fixture.
 
 **Trade-offs:**
 
-- A lone frame surrounded by junk is no longer counted (for example one good frame between two damaged areas). Damage inside a real file has long runs of frames on either side, so this only costs a frame or two in rare cases, and the count is still reported honestly in the log (`RESYNC`).
-- A file that is a single frame followed by junk is now rejected as `NOT_MP3`. A file that is a single frame and nothing else is still accepted.
-- The parser now holds up to about 1.5 KB (one frame plus a header) while confirming a candidate. Memory stays constant, and scanning is fast: 112 MB of non-MP3 data is rejected in about 0.3 s.
+- A run of one or two frames surrounded by junk is no longer counted (for example two good frames between two damaged areas). Damage inside a real file has long runs of frames on either side, so this only costs a frame or two in rare cases, and the damage is still reported in the log (`RESYNC`).
+- A file that is one or two frames followed by junk is now rejected as `NOT_MP3`. A file that is one or two frames and nothing else is still accepted (the end of the file counts as the end of the chain).
+- The parser now holds up to about 3 KB (two frames plus a header) while confirming a candidate. Memory stays constant, and scanning is fast: 112 MB of non-MP3 data is rejected in about 0.3 s.
 - Not checked: whether the two frames share a sample rate. That would cut chance matches further, but they are already rare enough.
+
+---
+
+## 6. Test with real, licensed files, and check them against MediaInfo
+
+**Decision:** besides synthetic data, the tests use real MP3 files in `fixtures/`, and every expected frame count was confirmed with MediaInfo in full-parse mode (`mediainfo --ParseSpeed=1`). Only files whose licence allows redistribution are committed: the assessment sample and small slices of Creative Commons Attribution 3.0 music from Espressif's ESP-ADF audio samples (attribution in `fixtures/README.md`).
+
+**Why:**
+
+- Synthetic frames are all alike; real files vary (mono, 32 and 44.1 kHz, tags of different kinds, an Info frame or none) and, as the MPEG-2 case showed, real bitstreams contain header-like bytes far more often than random data. That case was only found by running real files.
+- Counts checked against an independent tool are better evidence than counts produced by our own code.
+- A mutation check confirmed the new tests fail with the previous, buggy rule.
+
+**Trade-offs:**
+
+- About 450 KB of binary fixtures are committed. Larger files were cut down to slices on exact frame boundaries, or cut mid-frame on purpose, so the expected values stay checkable.
+- Files from other free sources (for example `ybrid/test-files`) matched MediaInfo on every MPEG-1 file but have no stated licence, so they were used locally only and are not committed.
+- The synthetic frame generator was itself checked against MediaInfo, which reads those files as MPEG-1 Layer 3 and counts every frame. Because it builds silent frames, it can't exercise real audio data.
+- MPEG-2/2.5 files are real, valid MP3s that MediaInfo counts but we reject; a test documents that scope.
 
 ---
 

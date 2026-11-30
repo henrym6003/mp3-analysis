@@ -144,12 +144,24 @@ npm run typecheck    # tsc --noEmit
 npm run format       # Prettier
 ```
 
+The tests use three kinds of data (details in `fixtures/README.md`):
+
+- **Real MP3 files** in `fixtures/` (the assessment sample plus small Creative Commons files: mono,
+  stereo, 44.1 and 32 kHz, with and without an Info frame, and files that must be rejected).
+  Expected frame counts were checked against MediaInfo.
+- **Variants built from those files while the tests run**: tags stripped or appended, files joined,
+  sections wiped out, cut-off files.
+- **Synthetic frames** (`tests/helpers/mp3Fixtures.ts`) for every bitrate, sample rate, channel mode
+  and padding combination, and for junk, truncation and false-header cases.
+
 Verification: the sample file's Xing header reports 6089 frames, and macOS
 `afinfo fixtures/sample.mp3` reports 6089 audio packets, matching this API. MediaInfo agrees too
 (`mediainfo --ParseSpeed=1 --Inform="Audio;%FrameCount%" file.mp3`; `--ParseSpeed=1` makes it count
 frames instead of reading the Xing header). It also matched on versions of the sample with the
 ID3 tag and Xing frame removed, a trailing ID3v1 tag, junk appended, three copies joined together
-and damaged sections. Where it differs: MediaInfo counts a partial last frame and repeats a Xing
+and damaged sections, and on eleven other real MPEG-1 files (mono and stereo, 32, 44.1 and 48 kHz,
+CBR and VBR, ID3v2.2 and v2.4 tags). MPEG-2 and MPEG-2.5 files are valid MP3s that MediaInfo counts
+but are out of scope here, so they are rejected as `NOT_MP3`. Where it differs: MediaInfo counts a partial last frame and repeats a Xing
 header's count for a damaged file, whereas this API counts the complete frames actually present.
 
 ## How it works
@@ -157,10 +169,11 @@ header's count for a damaged file, whereas this API counts the complete frames a
 1. Skip a leading ID3v2 tag (size is stored as four 7-bit "syncsafe" bytes).
 2. Read a 4-byte frame header: sync bits, MPEG version, layer, bitrate, sample rate, padding.
 3. Frame length = `floor(144 * bitrate / sampleRate) + padding`; jump ahead by that much.
-   A header only counts as a frame when the next header lines up exactly where this frame ends.
-   Random or non-MP3 data contains header-like bytes by chance (about one per 50 KB), but real
-   frames chain, so chance matches are rejected as junk. Once a chain is confirmed, each following
-   header is simply expected at the end of the previous frame.
+   A header only counts as a frame when the next two headers line up exactly where each frame
+   ends. Random or non-MP3 data contains header-like bytes by chance (about one per 50 KB, and
+   real MPEG-2 audio even more often), but real frames chain, so chance matches are rejected as
+   junk. Once a chain is confirmed, each following header is simply expected at the end of the
+   previous frame.
 4. Repeat until the end of the audio data (a trailing 128-byte ID3v1 `TAG` is excluded).
    Invalid headers trigger a byte-by-byte re-sync; a truncated last frame is not counted.
 5. A leading Xing/Info/VBRI frame holds metadata, not audio, so it is not counted
