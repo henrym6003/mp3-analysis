@@ -8,8 +8,9 @@ import {
   multipartHeaders,
 } from './helpers/multipart.js';
 
-/** v1 (temp file) and the current streaming implementation must behave identically. */
-describe.each(['/file-upload', '/file-upload-v1'])('POST %s', (url) => {
+const url = '/file-upload';
+
+describe(`POST ${url}`, () => {
   let app: FastifyInstance;
 
   beforeAll(async () => {

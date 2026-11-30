@@ -35,9 +35,7 @@ export interface Mp3Diagnostics {
  * written to disk and memory use is constant whatever the file size.
  *
  * Usage: `push()` every chunk in order, then `finish()` for the count.
- * It makes the same decisions as the file-based `countFrames` (same ID3,
- * Xing, re-sync and truncated-frame rules), and gives the same answer however
- * the bytes are split into chunks.
+ * It gives the same answer however the bytes are split into chunks.
  *
  * How it works: after reading a frame header it knows the frame's length, so it
  * just counts down the remaining bytes ("skip") without storing them. The only

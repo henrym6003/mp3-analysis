@@ -8,7 +8,6 @@ import {
 } from './errors.js';
 import type { Mp3Diagnostics } from './mp3/streamingCounter.js';
 import { fileUploadRoute } from './routes/fileUpload.js';
-import { fileUploadV1Route } from './routes/fileUploadV1.js';
 
 export interface AppOptions {
   /** Maximum accepted upload size in MB (1 MB = 1024 * 1024 bytes). Defaults to DEFAULT_MAX_UPLOAD_MB. */
@@ -174,6 +173,5 @@ export async function buildApp(
   });
 
   await app.register(fileUploadRoute, { maxUploadBytes });
-  await app.register(fileUploadV1Route);
   return app;
 }

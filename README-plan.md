@@ -29,7 +29,7 @@ src/
   server.ts            start the server
   routes/fileUpload.ts the /file-upload endpoint
   mp3/header.ts        decode one 4-byte frame header
-  mp3/frameCounter.ts  walk the file and count frames
+  mp3/streamingCounter.ts  count frames as the upload streams in
 tests/                 Vitest tests
 README.md              how to run + curl example (final deliverable)
 ```

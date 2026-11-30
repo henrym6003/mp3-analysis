@@ -8,7 +8,6 @@ const MAX_BYTES = 1024 * 1024;
 
 const headers = multipartHeaders;
 
-/** The early Content-Length checks only apply to /file-upload (v1 is frozen). */
 describe('POST /file-upload Content-Length handling', () => {
   let app: FastifyInstance;
 

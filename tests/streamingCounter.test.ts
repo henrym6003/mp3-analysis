@@ -1,11 +1,6 @@
-import { open, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 import { InvalidMp3Error } from '../src/mp3/errors.js';
-import {
-  bufferSource,
-  countFrames,
-  fileHandleSource,
-} from '../src/mp3/frameCounter.js';
 import { Mp3FrameStreamCounter } from '../src/mp3/streamingCounter.js';
 import { frame, id3v1Tag, id3v2Tag, xingFrame } from './helpers/mp3Fixtures.js';
 
@@ -85,32 +80,21 @@ describe('Mp3FrameStreamCounter', () => {
     });
   });
 
-  describe('matches the file-based v1 counter on the real sample', () => {
-    it('with the whole file at once and in awkward chunk sizes', async () => {
+  describe('on the real sample file', () => {
+    it('counts 6089 frames at any chunk size', async () => {
       const sample = await readFile('fixtures/sample.mp3');
-      const handle = await open('fixtures/sample.mp3', 'r');
-      let expected: number;
-      try {
-        expected = await countFrames(await fileHandleSource(handle));
-      } finally {
-        await handle.close();
-      }
-
-      expect(expected).toBe(6089);
+      // 6089 matches the Xing header and macOS `afinfo` (see README)
       for (const chunkSize of [sample.length, 65536, 16384, 1000, 127, 13]) {
-        expect(streamCount(sample, chunkSize), `chunk ${chunkSize}`).toBe(
-          expected,
-        );
+        expect(streamCount(sample, chunkSize), `chunk ${chunkSize}`).toBe(6089);
       }
     });
 
-    it('byte-at-a-time on a prefix of the file (incl. truncated last frame)', async () => {
+    it('gives the same count byte-at-a-time on a prefix (incl. truncated last frame)', async () => {
       const prefix = (await readFile('fixtures/sample.mp3')).subarray(
         0,
         60_000,
       );
-      const expected = await countFrames(bufferSource(prefix));
-      expect(streamCount(prefix, 1)).toBe(expected);
+      expect(streamCount(prefix, 1)).toBe(streamCount(prefix));
     });
   });
 });

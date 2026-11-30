@@ -45,18 +45,18 @@ Both can be overridden through `buildApp` options. If the cap is raised, raise `
 **Trade-offs / known gaps:**
 
 - A reverse proxy or load balancer has its own body-size and idle limits (e.g. nginx `client_max_body_size` defaults to 1 MB, many load balancers idle out at ~60 s) and must be configured to match.
-- No cap on concurrent uploads. On v1 that also means temp disk of up to (uploads x 200 MB).
+- No cap on concurrent uploads, so many large uploads at once means many open connections.
 
 ---
 
 ## 2. Count frames while streaming, no temp file
 
-**Decision:** `/file-upload` counts frames as chunks arrive (`src/mp3/streamingCounter.ts`). The original temp-file version stays at `/file-upload-v1` for comparison and as a fallback.
+**Decision:** `/file-upload` counts frames as chunks arrive (`src/mp3/streamingCounter.ts`) instead of saving the upload to a temp file and parsing that.
 
 **Why:**
 
 - No disk use, no cleanup, no disk-exhaustion risk.
-- Faster: no write-then-read round trip (150 MB test file: ~0.09 s vs ~0.17 s).
+- Faster: no write-then-read round trip (150 MB test file: ~0.09 s vs ~0.17 s when written to a temp file first).
 - Constant memory. It keeps only a split header (up to 9 bytes), the first ~40 bytes of the first frame (to spot a Xing tag), and the last 128 bytes (held back so a trailing ID3v1 tag can be ignored).
 
 **How:** after each frame header it knows the frame length, so it counts down the remaining bytes without storing them.
@@ -64,8 +64,8 @@ Both can be overridden through `buildApp` options. If the cap is raised, raise `
 **Trade-offs:**
 
 - Trickier code: headers can straddle chunk boundaries. Tests feed identical data in many chunk sizes (down to 1 byte) and require the same answer.
-- Both versions share `header.ts` and `tags.ts`, and tests check they agree on the real sample. Endpoint tests run against both paths.
-- Not done: rejecting a non-MP3 early. Like v1, it reads the whole body before returning 400. An early cutoff would change results for files with a long junk prefix.
+- The real sample is counted at several chunk sizes (6089 each time, matching its Xing header and macOS `afinfo`), and the same data gives the same count and diagnostics at 13 different chunk sizes.
+- Not done: rejecting a non-MP3 early. It reads the whole body before returning 400. An early cutoff would change results for files with a long junk prefix.
 
 ---
 
@@ -83,7 +83,7 @@ Both can be overridden through `buildApp` options. If the cap is raised, raise `
 
 - `Content-Length` counts the whole multipart body, not just the file. The early check allows 8 KiB of slack (`MULTIPART_OVERHEAD_ALLOWANCE`) so a file just under the cap isn't wrongly rejected.
 - That's why the fallback still matters: a file up to 8 KiB over the cap passes the early check and is caught only while streaming. A client can't lie with a small length, since Node ends the body at the declared length.
-- Chunked uploads are no longer accepted on this endpoint (v1 has no such check).
+- Chunked uploads (no `Content-Length`) are rejected with a 411.
 - It doesn't fix the timeout gap: a client can declare 150 MB and send it very slowly.
 
 ---
@@ -92,7 +92,7 @@ Both can be overridden through `buildApp` options. If the cap is raised, raise `
 
 **Decision:**
 
-- `src/errors.ts` holds one table of error codes (`NOT_MP3`, `FILE_TOO_LARGE`, ...) and one function, `classifyError`, that turns anything thrown into a code. The central error handler in `src/app.ts` uses it for both endpoints.
+- `src/errors.ts` holds one table of error codes (`NOT_MP3`, `FILE_TOO_LARGE`, ...) and one function, `classifyError`, that turns anything thrown into a code. The central error handler in `src/app.ts` uses it.
 - The JSON response is `{ "error": "<safe message>", "code": "<CODE>" }`. The code is also logged as `errorCode` on the `request completed` line.
 - Anything we don't recognise becomes `UNEXPECTED` (500): the client gets a generic message, and a separate `request failed` line logs the real error, stack and request context. Unrecognised 4xx errors become `CLIENT_ERROR`, which keeps the original code in the log.
 - The streaming counter records what it noticed about a file (junk skipped, re-syncs, a truncated last frame) and the `request completed` line includes it as `res.mp3`. It is logged at `warn` for likely damage (`RESYNC`, `TRUNCATED_FINAL_FRAME`) and `info` for common, benign junk at the start or end.
@@ -104,7 +104,6 @@ Both can be overridden through `buildApp` options. If the cap is raised, raise `
 
 - Error responses gain a `code` field (additive; the `error` text is unchanged).
 - A damaged file is still a `200`. The anomalies are observations in the log, not a rejection. Whether to reject or warn the client (for example a `warnings` field, or a `422` above some amount of skipped data) is a product decision that is not made yet.
-- Anomaly diagnostics exist on `/file-upload` only; `/file-upload-v1` stays the untouched reference. Error codes apply to both.
 - A client that disconnects gets no `request completed` line (Fastify doesn't emit one without a response); the `request failed` line with `CLIENT_ABORTED` covers it.
 - Which anomalies are `warn` vs `info` is a guess until real traffic shows what is normal (for example zero padding at the end of a file). It lives in `completedLevel` in `src/app.ts`.
 

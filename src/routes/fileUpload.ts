@@ -24,7 +24,7 @@ const MULTIPART_OVERHEAD_ALLOWANCE = 8 * 1024;
  * number of MPEG-1 Layer III frames in it.
  *
  * The upload is counted as it streams in: nothing is written to disk and
- * memory use is constant. (The temp-file version lives on at /file-upload-v1.)
+ * memory use is constant.
  *
  * Size limits work in two layers:
  *  1. Early: Content-Length is required (411 if missing) and an oversize one is

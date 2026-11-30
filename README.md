@@ -1,6 +1,6 @@
 # MP3 Frame Counter
 
-A small TypeScript API whose main endpoint, `POST /file-upload`, accepts an MP3
+A small TypeScript API with one endpoint, `POST /file-upload`, that accepts an MP3
 (MPEG-1 Layer III) and responds with the number of audio frames in it:
 
 ```json
@@ -54,10 +54,6 @@ A raw body (`curl --data-binary @file.mp3`) is not multipart and gets a `415`.
 `/file-upload` requires a `Content-Length` header (curl, browsers and most HTTP clients send it
 automatically; a chunked upload without one gets a 411) so an oversize upload is rejected before
 any of the body is read.
-
-A second endpoint, `POST /file-upload-v1`, is the earlier implementation (it writes the
-upload to a temp file first). It returns identical results and is kept for comparison;
-see `README-decisions.md`.
 
 Errors are JSON in the form `{ "error": "<message>", "code": "<CODE>" }`. The message is safe to
 show to a user; the `code` is stable, so clients can branch on it:
@@ -162,16 +158,13 @@ Verification: the sample file's Xing header reports 6089 frames, and macOS
    (this is what mediainfo does too).
 
 Layout: `src/mp3/header.ts` (header decoding), `src/mp3/tags.ts` (ID3 / Xing helpers),
-`src/mp3/streamingCounter.ts` (incremental counter used by `/file-upload`),
-`src/mp3/frameCounter.ts` (file-based counter used by `/file-upload-v1`),
+`src/mp3/streamingCounter.ts` (the incremental counter),
 `src/routes/` (endpoints), `src/app.ts` (Fastify setup and error mapping).
 
 ## Scalability
 
 `/file-upload` counts frames _as the upload streams in_: nothing is written to disk and memory
 use is constant whatever the file size (only ~200 bytes of parser state plus the current chunk).
-`/file-upload-v1` instead streams to a temp file and parses it with windowed random-access
-reads; memory is also flat, but it costs disk space and a write-then-read round trip.
 
 ## With more time
 

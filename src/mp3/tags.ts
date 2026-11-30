@@ -1,7 +1,6 @@
 /**
  * Pure helpers for the non-audio data around and inside an MP3: ID3 tags and
- * the Xing/Info/VBRI metadata frame. Shared by the file-based (v1) and the
- * streaming counters so both make identical decisions.
+ * the Xing/Info/VBRI metadata frame.
  */
 import { HEADER_SIZE, type FrameHeader } from './header.js';
 

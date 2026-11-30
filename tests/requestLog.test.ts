@@ -55,48 +55,46 @@ async function upload(
   return response.statusCode;
 }
 
-describe.each(['/file-upload', '/file-upload-v1'])(
-  'request log for %s',
-  (url) => {
-    it('includes frameCount, file size and max upload in the res object', async () => {
-      const { app, lines } = await appWithLogs();
-      const status = await upload(
-        app,
-        url,
-        await readFile('fixtures/sample.mp3'),
-      );
+const url = '/file-upload';
 
-      expect(status).toBe(200);
-      expect(lines.find((l) => l.msg === 'incoming request')).toBeDefined();
-      const completed = completedLine(lines);
-      expect(completed?.level).toBe(INFO);
-      expect(completed?.res).toEqual({
-        statusCode: 200,
-        frameCount: 6089,
-        fileSizeMb: 1.39, // 1458172 bytes
-        maxUploadMb: 200,
-      });
+describe('request log', () => {
+  it('includes frameCount, file size and max upload in the res object', async () => {
+    const { app, lines } = await appWithLogs();
+    const status = await upload(
+      app,
+      url,
+      await readFile('fixtures/sample.mp3'),
+    );
+
+    expect(status).toBe(200);
+    expect(lines.find((l) => l.msg === 'incoming request')).toBeDefined();
+    const completed = completedLine(lines);
+    expect(completed?.level).toBe(INFO);
+    expect(completed?.res).toEqual({
+      statusCode: 200,
+      frameCount: 6089,
+      fileSizeMb: 1.39, // 1458172 bytes
+      maxUploadMb: 200,
     });
+  });
 
-    it('records errorCode (and no frameCount) for a file that is not an MP3', async () => {
-      const { app, lines } = await appWithLogs();
-      await upload(app, url, Buffer.from('not an mp3'));
+  it('records errorCode (and no frameCount) for a file that is not an MP3', async () => {
+    const { app, lines } = await appWithLogs();
+    await upload(app, url, Buffer.from('not an mp3'));
 
-      const completed = completedLine(lines);
-      expect(completed?.level).toBe(INFO); // an expected client error
-      expect(completed?.res).toMatchObject({
-        statusCode: 400,
-        errorCode: 'NOT_MP3',
-        fileSizeMb: 0, // 10 bytes rounds to 0 at 2 decimals
-        maxUploadMb: 200,
-      });
-      expect(completed?.res).not.toHaveProperty('frameCount');
-      expect(failedLine(lines)).toBeUndefined(); // no stack-trace noise
+    const completed = completedLine(lines);
+    expect(completed?.level).toBe(INFO); // an expected client error
+    expect(completed?.res).toMatchObject({
+      statusCode: 400,
+      errorCode: 'NOT_MP3',
+      fileSizeMb: 0, // 10 bytes rounds to 0 at 2 decimals
+      maxUploadMb: 200,
     });
-  },
-);
+    expect(completed?.res).not.toHaveProperty('frameCount');
+    expect(failedLine(lines)).toBeUndefined(); // no stack-trace noise
+  });
+});
 
-/** File anomalies are reported by the streaming endpoint only (v1 is the frozen reference). */
 describe('request log: file anomalies on /file-upload', () => {
   const sample = () => readFile('fixtures/sample.mp3');
 
