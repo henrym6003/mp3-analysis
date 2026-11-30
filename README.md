@@ -145,13 +145,22 @@ npm run format       # Prettier
 ```
 
 Verification: the sample file's Xing header reports 6089 frames, and macOS
-`afinfo fixtures/sample.mp3` reports 6089 audio packets, matching this API.
+`afinfo fixtures/sample.mp3` reports 6089 audio packets, matching this API. MediaInfo agrees too
+(`mediainfo --ParseSpeed=1 --Inform="Audio;%FrameCount%" file.mp3`; `--ParseSpeed=1` makes it count
+frames instead of reading the Xing header). It also matched on versions of the sample with the
+ID3 tag and Xing frame removed, a trailing ID3v1 tag, junk appended, three copies joined together
+and damaged sections. Where it differs: MediaInfo counts a partial last frame and repeats a Xing
+header's count for a damaged file, whereas this API counts the complete frames actually present.
 
 ## How it works
 
 1. Skip a leading ID3v2 tag (size is stored as four 7-bit "syncsafe" bytes).
 2. Read a 4-byte frame header: sync bits, MPEG version, layer, bitrate, sample rate, padding.
 3. Frame length = `floor(144 * bitrate / sampleRate) + padding`; jump ahead by that much.
+   A header only counts as a frame when the next header lines up exactly where this frame ends.
+   Random or non-MP3 data contains header-like bytes by chance (about one per 50 KB), but real
+   frames chain, so chance matches are rejected as junk. Once a chain is confirmed, each following
+   header is simply expected at the end of the previous frame.
 4. Repeat until the end of the audio data (a trailing 128-byte ID3v1 `TAG` is excluded).
    Invalid headers trigger a byte-by-byte re-sync; a truncated last frame is not counted.
 5. A leading Xing/Info/VBRI frame holds metadata, not audio, so it is not counted
@@ -164,12 +173,10 @@ Layout: `src/mp3/header.ts` (header decoding), `src/mp3/tags.ts` (ID3 / Xing hel
 ## Scalability
 
 `/file-upload` counts frames _as the upload streams in_: nothing is written to disk and memory
-use is constant whatever the file size (only ~200 bytes of parser state plus the current chunk).
+use is constant whatever the file size (a few KB of parser state at most, plus the current chunk).
 
 ## With more time
 
-- Validate frame continuity (require a few consecutive valid headers before trusting a sync)
-  to make re-sync robust against false positives in corrupt files or trailing APE tags. ([#3](https://github.com/henrym6003/mp3-analysis/issues/3))
 - Support MPEG-2/2.5 and other layers (out of scope here). ([#4](https://github.com/henrym6003/mp3-analysis/issues/4))
 - Use the Xing frame count as a fast path/cross-check for VBR files. ([#5](https://github.com/henrym6003/mp3-analysis/issues/5))
 - Reject non-MP3 uploads early (e.g. no frame within the first few hundred KB) instead of scanning the whole body. ([#6](https://github.com/henrym6003/mp3-analysis/issues/6))

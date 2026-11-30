@@ -39,9 +39,17 @@ export interface Mp3Diagnostics {
  *
  * How it works: after reading a frame header it knows the frame's length, so it
  * just counts down the remaining bytes ("skip") without storing them. The only
- * bytes kept are small: a partial header split across chunks (<= 9 bytes), the
- * first ~40 bytes of the first frame (to spot a Xing tag), and the last 128
- * bytes seen (held back until the end so a trailing ID3v1 tag can be ignored).
+ * bytes kept are small: a partial header or a frame being confirmed (see below,
+ * at most ~1.5 KB), the first ~40 bytes of the first frame (to spot a Xing
+ * tag), and the last 128 bytes seen (held back until the end so a trailing
+ * ID3v1 tag can be ignored).
+ *
+ * Trusting a frame: random data contains header-like byte sequences by chance
+ * (about one per 50 KB), so a header found while *searching* (at the start of
+ * the audio, or after losing sync) only counts once the next header lines up
+ * exactly where the frame says it ends. Real MP3 frames chain; chance matches
+ * almost never do. Once a chain is confirmed, each following header is simply
+ * expected at the end of the previous frame ("locked").
  */
 export class Mp3FrameStreamCounter {
   private frames = 0;
@@ -56,6 +64,7 @@ export class Mp3FrameStreamCounter {
   private carry: Buffer = EMPTY; // partial ID3v2 header / frame header across chunks
   private skip = 0; // bytes still to skip (ID3v2 body, or the rest of a frame)
   private frameActive = false; // is `skip` the remainder of an audio frame?
+  private locked = false; // inside a confirmed chain: the next header is expected right here
   private skippedMetadata = false;
   private frameIsMetadata = false;
   private probe: Buffer | undefined; // start of the first frame, for Xing detection
@@ -126,16 +135,10 @@ export class Mp3FrameStreamCounter {
     if (this.finished) throw new Error('finish() called twice');
     this.finished = true;
 
+    // The held-back tail is the last data there will be, so the final pass
+    // can treat "no more bytes" as the end of the file.
     const hasId3v1 = this.tail.length === ID3V1_SIZE && isId3v1Tag(this.tail);
-    if (!hasId3v1) this.consume(this.tail);
-
-    if (!this.started && this.carry.length > 0) {
-      // Fewer than 10 bytes arrived in total: no ID3v2 header is possible.
-      const leftover = this.carry;
-      this.carry = EMPTY;
-      this.started = true;
-      this.consume(leftover);
-    }
+    this.consume(hasId3v1 ? EMPTY : this.tail, true);
 
     this.id3v1Present = hasId3v1;
     this.finalizeDiagnostics(); // before the throw, so a rejected file is still described
@@ -146,7 +149,8 @@ export class Mp3FrameStreamCounter {
     return this.frames;
   }
 
-  private consume(input: Buffer): void {
+  /** `atEnd` is true only for the final call: no more bytes will follow `input`. */
+  private consume(input: Buffer, atEnd = false): void {
     let data = input;
     let i = 0;
     if (this.carry.length > 0) {
@@ -155,11 +159,11 @@ export class Mp3FrameStreamCounter {
     }
 
     if (!this.started) {
-      if (data.length < ID3V2_HEADER_SIZE) {
-        this.carry = Buffer.from(data);
+      if (data.length < ID3V2_HEADER_SIZE && !atEnd) {
+        this.carry = Buffer.from(data); // not enough yet to tell if there is an ID3v2 tag
         return;
       }
-      this.started = true;
+      this.started = true; // (fewer than 10 bytes in total: no ID3v2 tag is possible)
       const tagSize = parseId3v2TagSize(data);
       if (tagSize > 0) {
         this.id3v2Bytes = tagSize;
@@ -184,13 +188,47 @@ export class Mp3FrameStreamCounter {
       }
       const header = parseFrameHeader(data, i);
       if (!header) {
+        this.locked = false; // the chain is broken (or we never had one)
         this.pendingJunk += 1;
         i += 1; // not a frame here: re-sync
         continue;
       }
+      if (!this.locked) {
+        const verdict = this.verifyChain(data, i, header, atEnd);
+        if (verdict === 'need-more') {
+          this.carry = Buffer.from(data.subarray(i)); // judge it when more bytes arrive
+          return;
+        }
+        if (verdict === 'reject') {
+          this.pendingJunk += 1;
+          i += 1; // header-like bytes that are not followed by a frame: junk
+          continue;
+        }
+      }
+      this.locked = true;
       this.startFrame(data.subarray(i, i + HEADER_SIZE), header);
       i += HEADER_SIZE;
     }
+  }
+
+  /**
+   * Decides whether a header found while searching is a real frame: the header
+   * right after the frame must be valid too. At the very end of the file the
+   * frame is accepted if it ends there (or within 3 bytes of it). A frame that
+   * would run past the end of the file cannot be confirmed and is rejected.
+   */
+  private verifyChain(
+    data: Buffer,
+    position: number,
+    header: FrameHeader,
+    atEnd: boolean,
+  ): 'accept' | 'reject' | 'need-more' {
+    const next = position + header.frameLength;
+    if (next + HEADER_SIZE <= data.length) {
+      return parseFrameHeader(data, next) ? 'accept' : 'reject';
+    }
+    if (!atEnd) return 'need-more';
+    return next <= data.length ? 'accept' : 'reject';
   }
 
   private startFrame(headerBytes: Buffer, header: FrameHeader): void {

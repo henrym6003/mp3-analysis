@@ -35,9 +35,16 @@ describe('Mp3FrameStreamCounter', () => {
     expect(streamCount(data)).toBe(2);
   });
 
-  it('re-syncs past junk bytes between frames', () => {
-    const data = Buffer.concat([frame(), Buffer.alloc(30, 0x11), frame()]);
-    expect(streamCount(data)).toBe(2);
+  it('re-syncs past junk bytes between runs of frames', () => {
+    // Two frames on each side: a frame is only trusted when the next one lines up.
+    const data = Buffer.concat([
+      frame(),
+      frame(),
+      Buffer.alloc(30, 0x11),
+      frame(),
+      frame(),
+    ]);
+    expect(streamCount(data)).toBe(4);
   });
 
   it.each(['Xing', 'Info'] as const)(
@@ -142,7 +149,13 @@ describe('Mp3FrameStreamCounter diagnostics', () => {
 
   it('reports a mid-file re-sync with the number of bytes skipped', () => {
     const d = diagnose(
-      Buffer.concat([frame(), Buffer.alloc(30, 0x11), frame()]),
+      Buffer.concat([
+        frame(),
+        frame(),
+        Buffer.alloc(30, 0x11),
+        frame(),
+        frame(),
+      ]),
     );
     expect(d.anomalies).toEqual(['RESYNC']);
     expect(d).toMatchObject({ resyncCount: 1, resyncSkippedBytes: 30 });
@@ -174,7 +187,9 @@ describe('Mp3FrameStreamCounter diagnostics', () => {
       Buffer.alloc(5, 0x22), // leading junk
       xingFrame('Xing'),
       frame(),
+      frame(),
       Buffer.alloc(30, 0x11), // re-sync
+      frame(),
       frame(),
       Buffer.alloc(9, 0x33), // trailing junk
       id3v1Tag(),
@@ -206,4 +221,93 @@ describe('Mp3FrameStreamCounter diagnostics', () => {
       ).toEqual([]);
     }
   });
+});
+
+/** Deterministic pseudo-random bytes (mulberry32), so these tests never flake. */
+function seededBytes(seed: number, length: number): Buffer {
+  let a = seed;
+  const out = Buffer.alloc(length);
+  for (let i = 0; i < length; i++) {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    out[i] = ((t ^ (t >>> 14)) >>> 0) & 0xff;
+  }
+  return out;
+}
+
+describe('Mp3FrameStreamCounter does not trust a lone header-like sequence', () => {
+  const FAKE_HEADER = Buffer.from([0xff, 0xfb, 0x90, 0x00]); // a valid-looking header
+
+  it('rejects random data (about 1 in 2 random 50 KB buffers contains a header-like sequence)', () => {
+    // Before frames had to be confirmed by the next header, roughly 60% of these
+    // were wrongly reported as MP3s with a frame or two.
+    for (let seed = 1; seed <= 200; seed++) {
+      expect(
+        () => streamCount(seededBytes(seed, 50_000)),
+        `seed ${seed}`,
+      ).toThrow(InvalidMp3Error);
+    }
+  });
+
+  it('rejects a header-like sequence in the middle of junk', () => {
+    const junk = Buffer.concat([
+      Buffer.alloc(100, 0x11),
+      FAKE_HEADER,
+      Buffer.alloc(600, 0x11),
+    ]);
+    expect(() => streamCount(junk)).toThrow(InvalidMp3Error);
+  });
+
+  it('ignores a fake header sitting in junk between real frames', () => {
+    const data = Buffer.concat([
+      frame(),
+      frame(),
+      Buffer.alloc(50, 0x11),
+      FAKE_HEADER,
+      Buffer.alloc(80, 0x11),
+      frame(),
+      frame(),
+    ]);
+    expect(streamCount(data)).toBe(4);
+  });
+
+  it('does not trust a single frame that is followed by junk', () => {
+    expect(() =>
+      streamCount(Buffer.concat([frame(), Buffer.alloc(300, 0x11)])),
+    ).toThrow(InvalidMp3Error);
+  });
+
+  it('still accepts a file made of one single frame', () => {
+    expect(streamCount(frame())).toBe(1);
+    expect(
+      streamCount(Buffer.concat([id3v2Tag(20), frame(), id3v1Tag()])),
+    ).toBe(1);
+  });
+
+  it.each(CHUNK_SIZES)(
+    'gives the same answers at chunk size %i',
+    (chunkSize) => {
+      const data = Buffer.concat([
+        frame(),
+        frame(),
+        Buffer.alloc(50, 0x11),
+        FAKE_HEADER,
+        Buffer.alloc(80, 0x11),
+        frame(),
+        frame(),
+      ]);
+      expect(streamCount(data, chunkSize)).toBe(4);
+      expect(() =>
+        streamCount(
+          Buffer.concat([
+            Buffer.alloc(100, 0x11),
+            FAKE_HEADER,
+            Buffer.alloc(600, 0x11),
+          ]),
+          chunkSize,
+        ),
+      ).toThrow(InvalidMp3Error);
+    },
+  );
 });

@@ -57,7 +57,7 @@ Both can be overridden through `buildApp` options. If the cap is raised, raise `
 
 - No disk use, no cleanup, no disk-exhaustion risk.
 - Faster: no write-then-read round trip (150 MB test file: ~0.09 s vs ~0.17 s when written to a temp file first).
-- Constant memory. It keeps only a split header (up to 9 bytes), the first ~40 bytes of the first frame (to spot a Xing tag), and the last 128 bytes (held back so a trailing ID3v1 tag can be ignored).
+- Constant memory. It keeps only a partial header or a frame being confirmed (up to ~1.5 KB), the first ~40 bytes of the first frame (to spot a Xing tag), and the last 128 bytes (held back so a trailing ID3v1 tag can be ignored).
 
 **How:** after each frame header it knows the frame length, so it counts down the remaining bytes without storing them.
 
@@ -141,6 +141,21 @@ Both can be overridden through `buildApp` options. If the cap is raised, raise `
 | Probing | Multipart body with no boundary, cut off, or garbage: plain `Error` from the parser, returned 500 | `MALFORMED_MULTIPART` (400)           |
 | Probing | Client disconnects mid-upload: `ECONNRESET` / `aborted`                                           | `CLIENT_ABORTED` (log only)           |
 | Probing | Unknown route used Fastify's own `{ message, error, statusCode }` shape                           | `NOT_FOUND` (404) in the common shape |
+
+---
+
+## 5. Only trust a frame when the next one lines up
+
+**Decision:** while searching for a frame (at the start of the audio, or after losing sync), a header only counts if the header right after the frame is valid too. Once a chain is confirmed, each next header is expected exactly at the end of the previous frame, with no further checking. A frame that ends exactly at the end of the file (or within 3 bytes of it) is accepted; one that would run past the end of the file cannot be confirmed and is treated as junk.
+
+**Why:** found by comparing with MediaInfo. A valid-looking header has odds of about 1 in 50,000 per byte position, so random or non-MP3 data contains one roughly every 50 KB. The old rule counted each as a frame, so 50 KB of random bytes could come back as a 200 with 2 frames where MediaInfo reports no audio, and by the same odds a 100 MB executable would be expected to produce around two thousand (estimated, not measured on the old code). Requiring the next header to line up drops the odds to roughly 1 in 2.5 billion per position.
+
+**Trade-offs:**
+
+- A lone frame surrounded by junk is no longer counted (for example one good frame between two damaged areas). Damage inside a real file has long runs of frames on either side, so this only costs a frame or two in rare cases, and the count is still reported honestly in the log (`RESYNC`).
+- A file that is a single frame followed by junk is now rejected as `NOT_MP3`. A file that is a single frame and nothing else is still accepted.
+- The parser now holds up to about 1.5 KB (one frame plus a header) while confirming a candidate. Memory stays constant, and scanning is fast: 112 MB of non-MP3 data is rejected in about 0.3 s.
+- Not checked: whether the two frames share a sample rate. That would cut chance matches further, but they are already rare enough.
 
 ---
 
