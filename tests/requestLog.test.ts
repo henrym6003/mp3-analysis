@@ -3,7 +3,7 @@ import { Writable } from 'node:stream';
 import type { FastifyInstance } from 'fastify';
 import { describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
-import { frame } from './helpers/mp3Fixtures.js';
+import { frame, frames } from './helpers/mp3Fixtures.js';
 import { multipartBody, multipartHeaders } from './helpers/multipart.js';
 
 // pino numeric levels
@@ -137,7 +137,7 @@ describe('request log: file anomalies on /file-upload', () => {
   });
 
   it('only notes (info) benign trailing junk after the last frame', async () => {
-    const withJunk = Buffer.concat([frame(), frame(), Buffer.alloc(300, 0x11)]);
+    const withJunk = Buffer.concat([frames(3), Buffer.alloc(300, 0x11)]);
 
     const { app, lines } = await appWithLogs();
     expect(await upload(app, '/file-upload', withJunk)).toBe(200);

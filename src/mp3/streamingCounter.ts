@@ -11,6 +11,13 @@ import {
 
 const EMPTY = Buffer.alloc(0);
 
+/**
+ * How many headers after a candidate must line up before it is trusted while
+ * searching. One is not enough: MP3 bitstreams contain MPEG-1-looking headers
+ * far more often than random data does (one MPEG-2 test file contained a
+ * chance chain of two). With two, a chance match is vanishingly unlikely.
+ */
+const CHAIN_CONFIRMATIONS = 2;
 /** Things worth noticing about a file that was still counted successfully. */
 export type Mp3Anomaly =
   | 'LEADING_JUNK' // bytes before the first frame (after any ID3v2 tag)
@@ -39,16 +46,16 @@ export interface Mp3Diagnostics {
  *
  * How it works: after reading a frame header it knows the frame's length, so it
  * just counts down the remaining bytes ("skip") without storing them. The only
- * bytes kept are small: a partial header or a frame being confirmed (see below,
- * at most ~1.5 KB), the first ~40 bytes of the first frame (to spot a Xing
+ * bytes kept are small: a partial header or frames being confirmed (see below,
+ * at most ~3 KB), the first ~40 bytes of the first frame (to spot a Xing
  * tag), and the last 128 bytes seen (held back until the end so a trailing
  * ID3v1 tag can be ignored).
  *
  * Trusting a frame: random data contains header-like byte sequences by chance
  * (about one per 50 KB), so a header found while *searching* (at the start of
- * the audio, or after losing sync) only counts once the next header lines up
- * exactly where the frame says it ends. Real MP3 frames chain; chance matches
- * almost never do. Once a chain is confirmed, each following header is simply
+ * the audio, or after losing sync) only counts once the next two headers line
+ * up exactly where each frame says it ends. Real MP3 frames chain; chance
+ * matches almost never do. Once a chain is confirmed, each following header is simply
  * expected at the end of the previous frame ("locked").
  */
 export class Mp3FrameStreamCounter {
@@ -212,10 +219,12 @@ export class Mp3FrameStreamCounter {
   }
 
   /**
-   * Decides whether a header found while searching is a real frame: the header
-   * right after the frame must be valid too. At the very end of the file the
-   * frame is accepted if it ends there (or within 3 bytes of it). A frame that
-   * would run past the end of the file cannot be confirmed and is rejected.
+   * Decides whether a header found while searching is a real frame: the next
+   * CHAIN_CONFIRMATIONS headers must be valid too, each exactly where the
+   * previous frame ends. If the file ends before the chain is complete it is
+   * accepted when it ends cleanly (at the end of a frame, or within 3 bytes of
+   * it), so very short files still count. A frame that would run past the end
+   * of the file cannot be confirmed and is rejected.
    */
   private verifyChain(
     data: Buffer,
@@ -223,12 +232,17 @@ export class Mp3FrameStreamCounter {
     header: FrameHeader,
     atEnd: boolean,
   ): 'accept' | 'reject' | 'need-more' {
-    const next = position + header.frameLength;
-    if (next + HEADER_SIZE <= data.length) {
-      return parseFrameHeader(data, next) ? 'accept' : 'reject';
+    let next = position + header.frameLength;
+    for (let confirmed = 0; confirmed < CHAIN_CONFIRMATIONS; confirmed++) {
+      if (next + HEADER_SIZE > data.length) {
+        if (!atEnd) return 'need-more';
+        return next <= data.length ? 'accept' : 'reject';
+      }
+      const following = parseFrameHeader(data, next);
+      if (!following) return 'reject';
+      next += following.frameLength;
     }
-    if (!atEnd) return 'need-more';
-    return next <= data.length ? 'accept' : 'reject';
+    return 'accept';
   }
 
   private startFrame(headerBytes: Buffer, header: FrameHeader): void {

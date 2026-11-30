@@ -2,18 +2,14 @@ import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 import { InvalidMp3Error } from '../src/mp3/errors.js';
 import { Mp3FrameStreamCounter } from '../src/mp3/streamingCounter.js';
-import { frame, id3v1Tag, id3v2Tag, xingFrame } from './helpers/mp3Fixtures.js';
-
-/** Feeds `data` to a fresh counter in chunks of `chunkSize` bytes. */
-function streamCount(data: Buffer, chunkSize = data.length || 1): number {
-  const counter = new Mp3FrameStreamCounter();
-  for (let i = 0; i < data.length; i += chunkSize) {
-    counter.push(data.subarray(i, i + chunkSize));
-  }
-  return counter.finish();
-}
-
-const CHUNK_SIZES = [1, 2, 3, 5, 10, 127, 128, 129, 416, 417, 418, 1000, 65536];
+import { CHUNK_SIZES, diagnose, streamCount } from './helpers/counting.js';
+import {
+  frame,
+  frames,
+  id3v1Tag,
+  id3v2Tag,
+  xingFrame,
+} from './helpers/mp3Fixtures.js';
 
 describe('Mp3FrameStreamCounter', () => {
   it('counts consecutive frames', () => {
@@ -36,15 +32,10 @@ describe('Mp3FrameStreamCounter', () => {
   });
 
   it('re-syncs past junk bytes between runs of frames', () => {
-    // Two frames on each side: a frame is only trusted when the next one lines up.
-    const data = Buffer.concat([
-      frame(),
-      frame(),
-      Buffer.alloc(30, 0x11),
-      frame(),
-      frame(),
-    ]);
-    expect(streamCount(data)).toBe(4);
+    // Three frames on each side: while searching, a frame is only trusted when
+    // the next two line up behind it.
+    const data = Buffer.concat([frames(3), Buffer.alloc(30, 0x11), frames(3)]);
+    expect(streamCount(data)).toBe(6);
   });
 
   it.each(['Xing', 'Info'] as const)(
@@ -75,15 +66,14 @@ describe('Mp3FrameStreamCounter', () => {
     const everything = Buffer.concat([
       id3v2Tag(50),
       xingFrame('Info'),
-      frame(),
+      frames(3),
       Buffer.alloc(7, 0x22), // junk to re-sync past
-      frame(),
-      frame(),
+      frames(3),
       id3v1Tag(),
     ]);
 
     it.each(CHUNK_SIZES)('chunk size %i', (chunkSize) => {
-      expect(streamCount(everything, chunkSize)).toBe(3);
+      expect(streamCount(everything, chunkSize)).toBe(6);
     });
   });
 
@@ -107,20 +97,6 @@ describe('Mp3FrameStreamCounter', () => {
 });
 
 describe('Mp3FrameStreamCounter diagnostics', () => {
-  /** Runs the counter and returns its diagnostics (even if finish() throws). */
-  function diagnose(data: Buffer, chunkSize = data.length || 1) {
-    const counter = new Mp3FrameStreamCounter();
-    for (let i = 0; i < data.length; i += chunkSize) {
-      counter.push(data.subarray(i, i + chunkSize));
-    }
-    try {
-      counter.finish();
-    } catch {
-      // diagnostics describe a rejected file too
-    }
-    return counter.diagnostics;
-  }
-
   it('reports nothing for a clean file', () => {
     const d = diagnose(
       Buffer.concat([
@@ -149,28 +125,20 @@ describe('Mp3FrameStreamCounter diagnostics', () => {
 
   it('reports a mid-file re-sync with the number of bytes skipped', () => {
     const d = diagnose(
-      Buffer.concat([
-        frame(),
-        frame(),
-        Buffer.alloc(30, 0x11),
-        frame(),
-        frame(),
-      ]),
+      Buffer.concat([frames(3), Buffer.alloc(30, 0x11), frames(3)]),
     );
     expect(d.anomalies).toEqual(['RESYNC']);
     expect(d).toMatchObject({ resyncCount: 1, resyncSkippedBytes: 30 });
   });
 
   it('reports trailing junk after the last frame', () => {
-    const d = diagnose(
-      Buffer.concat([frame(), frame(), Buffer.alloc(300, 0x11)]),
-    );
+    const d = diagnose(Buffer.concat([frames(3), Buffer.alloc(300, 0x11)]));
     expect(d.anomalies).toEqual(['TRAILING_JUNK']);
     expect(d.trailingJunkBytes).toBe(300);
   });
 
   it('reports how much of a truncated final frame arrived', () => {
-    const d = diagnose(Buffer.concat([frame(), frame().subarray(0, 200)]));
+    const d = diagnose(Buffer.concat([frames(3), frame().subarray(0, 200)]));
     expect(d.anomalies).toEqual(['TRUNCATED_FINAL_FRAME']);
     expect(d.truncatedFinalFrameBytes).toBe(200);
   });
@@ -186,11 +154,9 @@ describe('Mp3FrameStreamCounter diagnostics', () => {
       id3v2Tag(50),
       Buffer.alloc(5, 0x22), // leading junk
       xingFrame('Xing'),
-      frame(),
-      frame(),
+      frames(3),
       Buffer.alloc(30, 0x11), // re-sync
-      frame(),
-      frame(),
+      frames(3),
       Buffer.alloc(9, 0x33), // trailing junk
       id3v1Tag(),
     ]);
@@ -261,21 +227,31 @@ describe('Mp3FrameStreamCounter does not trust a lone header-like sequence', () 
 
   it('ignores a fake header sitting in junk between real frames', () => {
     const data = Buffer.concat([
-      frame(),
-      frame(),
+      frames(3),
       Buffer.alloc(50, 0x11),
       FAKE_HEADER,
       Buffer.alloc(80, 0x11),
-      frame(),
-      frame(),
+      frames(3),
     ]);
-    expect(streamCount(data)).toBe(4);
+    expect(streamCount(data)).toBe(6);
   });
 
   it('does not trust a single frame that is followed by junk', () => {
     expect(() =>
       streamCount(Buffer.concat([frame(), Buffer.alloc(300, 0x11)])),
     ).toThrow(InvalidMp3Error);
+  });
+
+  it('does not trust just two frames followed by junk either', () => {
+    // A third header has to line up too. (Found with a real MPEG-2 file whose
+    // data contained a chance pair of MPEG-1-looking headers.)
+    expect(() =>
+      streamCount(Buffer.concat([frames(2), Buffer.alloc(300, 0x11)])),
+    ).toThrow(InvalidMp3Error);
+  });
+
+  it('still accepts a file made of exactly two frames', () => {
+    expect(streamCount(frames(2))).toBe(2);
   });
 
   it('still accepts a file made of one single frame', () => {
@@ -289,15 +265,13 @@ describe('Mp3FrameStreamCounter does not trust a lone header-like sequence', () 
     'gives the same answers at chunk size %i',
     (chunkSize) => {
       const data = Buffer.concat([
-        frame(),
-        frame(),
+        frames(3),
         Buffer.alloc(50, 0x11),
         FAKE_HEADER,
         Buffer.alloc(80, 0x11),
-        frame(),
-        frame(),
+        frames(3),
       ]);
-      expect(streamCount(data, chunkSize)).toBe(4);
+      expect(streamCount(data, chunkSize)).toBe(6);
       expect(() =>
         streamCount(
           Buffer.concat([
