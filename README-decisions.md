@@ -88,4 +88,61 @@ Both can be overridden through `buildApp` options. If the cap is raised, raise `
 
 ---
 
+## 4. Give every outcome a stable error code, and log what we notice
+
+**Decision:**
+
+- `src/errors.ts` holds one table of error codes (`NOT_MP3`, `FILE_TOO_LARGE`, ...) and one function, `classifyError`, that turns anything thrown into a code. The central error handler in `src/app.ts` uses it for both endpoints.
+- The JSON response is `{ "error": "<safe message>", "code": "<CODE>" }`. The code is also logged as `errorCode` on the `request completed` line.
+- Anything we don't recognise becomes `UNEXPECTED` (500): the client gets a generic message, and a separate `request failed` line logs the real error, stack and request context. Unrecognised 4xx errors become `CLIENT_ERROR`, which keeps the original code in the log.
+- The streaming counter records what it noticed about a file (junk skipped, re-syncs, a truncated last frame) and the `request completed` line includes it as `res.mp3`. It is logged at `warn` for likely damage (`RESYNC`, `TRUNCATED_FINAL_FRAME`) and `info` for common, benign junk at the start or end.
+- A last-resort handler in `src/server.ts` logs an unhandled rejection or uncaught exception at `fatal`, then exits.
+
+**Why:** before this, a 4xx was logged only as a status, every unknown failure was the same generic 500, and a damaged file that still counted returned 200 with no trace. Probing found a real case: a malformed multipart body was a 500 and logged as a server fault, though it is a client mistake. Codes make failures countable and filterable; the table makes the next fix a small, local change.
+
+**Trade-offs:**
+
+- Error responses gain a `code` field (additive; the `error` text is unchanged).
+- A damaged file is still a `200`. The anomalies are observations in the log, not a rejection. Whether to reject or warn the client (for example a `warnings` field, or a `422` above some amount of skipped data) is a product decision that is not made yet.
+- Anomaly diagnostics exist on `/file-upload` only; `/file-upload-v1` stays the untouched reference. Error codes apply to both.
+- A client that disconnects gets no `request completed` line (Fastify doesn't emit one without a response); the `request failed` line with `CLIENT_ABORTED` covers it.
+- Which anomalies are `warn` vs `info` is a guess until real traffic shows what is normal (for example zero padding at the end of a file). It lives in `completedLevel` in `src/app.ts`.
+
+### Iterating on `UNEXPECTED` errors (production and UAT)
+
+`UNEXPECTED` means "we have not seen or understood this yet". It is not a permanent bucket: each one is a prompt to learn something and move it out. The same applies to `CLIENT_ERROR` (an unrecognised 4xx). The response stays generic on purpose, so the detail never leaks to a client; the detail is in the log.
+
+**The loop:**
+
+1. **Find them.** Query the logs for `errorCode == "UNEXPECTED"` (or `level >= 50`; examples are in the README "Logs" section). In UAT, review after every test round. In production, alert on any occurrence or a rise in the rate, and review the distinct causes regularly (weekly to start).
+2. **Group by cause.** Use the `cause` on the `request failed` line (`name`, original `code`, `message`) and the top frame of the stack. Many requests are usually one cause.
+3. **Decide what each cause is,** and act on that:
+   - _The client's fault_ (bad input, a broken body, a disconnect): classify it as a 4xx so it stops being `UNEXPECTED`. See "Adding handling" below.
+   - _Our bug:_ fix it and add a regression test. Leave it as `UNEXPECTED` until fixed; don't reclassify it to quiet the alert.
+   - _Environment or transient_ (disk, memory, a proxy or load balancer): keep it a 5xx. If clients should retry, give it its own code (for example a `503`) and alert on it separately.
+   - _Can't tell:_ add more context to the `request failed` line in the next release (new fields on the log call in the error handler), then watch for it again.
+4. **Record what you learned.** Add a line to the "Resolved cases" list below, so the history of what used to be `UNEXPECTED` is not lost.
+
+**Adding handling for a new error** (three small edits):
+
+1. Add the code to `ErrorCode` and a row to `ERROR_TABLE` in `src/errors.ts` (status, public message, log level, and whether it gets a detailed `request failed` line).
+2. Add a rule to `classifyError` that recognises it. Match on the underlying error's `code` where there is one; third-party libraries that throw plain `Error`s (as the multipart parser does) can only be matched by message.
+3. Add a test in `tests/errors.test.ts` using the **real** error shape copied from the log, and a row to the error table in `README.md`.
+
+**Guard rails:**
+
+- Don't widen a rule to swallow errors you don't understand (for example mapping everything unknown to `400` to silence an alert). `UNEXPECTED` being loud is the point.
+- Never put an underlying error message in a response. Add it to the log instead.
+- Logs contain URLs, sizes and error details, never file contents or file names.
+
+**Resolved cases** (what used to be `UNEXPECTED`):
+
+| Found   | Cause                                                                                             | Now                                   |
+| ------- | ------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| Probing | Multipart body with no boundary, cut off, or garbage: plain `Error` from the parser, returned 500 | `MALFORMED_MULTIPART` (400)           |
+| Probing | Client disconnects mid-upload: `ECONNRESET` / `aborted`                                           | `CLIENT_ABORTED` (log only)           |
+| Probing | Unknown route used Fastify's own `{ message, error, statusCode }` shape                           | `NOT_FOUND` (404) in the common shape |
+
+---
+
 <!-- Add further decisions below: Decision / Why / Trade-offs. -->

@@ -59,44 +59,85 @@ A second endpoint, `POST /file-upload-v1`, is the earlier implementation (it wri
 upload to a temp file first). It returns identical results and is kept for comparison;
 see `README-decisions.md`.
 
-Errors are JSON in the form `{ "error": "..." }`:
+Errors are JSON in the form `{ "error": "<message>", "code": "<CODE>" }`. The message is safe to
+show to a user; the `code` is stable, so clients can branch on it:
 
-| Status | When                                                               |
-| ------ | ------------------------------------------------------------------ |
-| 400    | No file attached, no MP3 frames found, or invalid `Content-Length` |
-| 411    | No `Content-Length` header (`/file-upload` only)                   |
-| 413    | File larger than `MAX_UPLOAD_MB`                                   |
-| 415    | Request is not `multipart/form-data`                               |
+| Code                     | Status | When                                                                |
+| ------------------------ | ------ | ------------------------------------------------------------------- |
+| `NO_FILE`                | 400    | No file attached                                                    |
+| `NOT_MP3`                | 400    | No MPEG-1 Layer III frames found in the file                        |
+| `MALFORMED_MULTIPART`    | 400    | The multipart body is broken (no boundary, cut off, ...)            |
+| `INVALID_CONTENT_LENGTH` | 400    | `Content-Length` is negative, fractional or not a number            |
+| `LENGTH_REQUIRED`        | 411    | No `Content-Length` header (`/file-upload` only)                    |
+| `FILE_TOO_LARGE`         | 413    | File larger than `MAX_UPLOAD_MB`                                    |
+| `UNSUPPORTED_MEDIA_TYPE` | 415    | Request is not `multipart/form-data`                                |
+| `NOT_FOUND`              | 404    | Unknown route                                                       |
+| `CLIENT_ERROR`           | 4xx    | A client error we have no specific rule for yet (status from cause) |
+| `UNEXPECTED`             | 500    | Anything else. The response is generic; the cause is in the logs.   |
+
+(`CLIENT_ABORTED` also exists, for a client that disconnects mid-upload. Nobody is left to receive
+a response, so it only appears in the logs.) How `UNEXPECTED` is investigated and narrowed down is
+described in `README-decisions.md`.
+
+A file that is damaged but still contains frames is **not** an error: it returns `200` with the
+frames that could be counted, and what was skipped is recorded in the logs (see below).
 
 ## Logs
 
-The server writes one JSON log line per request to stdout (Fastify's built-in pino logger).
-When a request finishes, the `request completed` line has a `res` object with the result:
+The server writes JSON log lines to stdout (Fastify's pino logger), at least two per request:
+
+- `incoming request`
+- `request completed`: always has a `res` object describing the outcome.
+- `request failed`: only for outcomes we don't fully understand yet (`UNEXPECTED`, `CLIENT_ERROR`,
+  `CLIENT_ABORTED`, `MALFORMED_MULTIPART`). It carries the underlying error (with stack), its original
+  `code`, the URL, `Content-Length` and how many bytes had arrived.
 
 ```text
 {"level":30,"time":1795958716119,"pid":51555,"hostname":"mac.lan","reqId":"req-1","res":{"statusCode":200,"frameCount":6089,"fileSizeMb":1.39,"maxUploadMb":200},"responseTime":10.32,"msg":"request completed"}
 ```
 
-| `res` field   | Meaning                                                                    |
-| ------------- | -------------------------------------------------------------------------- |
-| `statusCode`  | HTTP status returned                                                       |
-| `frameCount`  | Frames counted (only on success)                                           |
-| `fileSizeMb`  | Size of the uploaded file, 2 decimals (only once the whole file was read)  |
-| `maxUploadMb` | The configured limit (`MAX_UPLOAD_MB`), so `fileSizeMb` is easy to compare |
+| `res` field   | Meaning                                                                                                       |
+| ------------- | ------------------------------------------------------------------------------------------------------------- |
+| `statusCode`  | HTTP status returned                                                                                          |
+| `errorCode`   | The error code (see the table above); absent on success                                                       |
+| `frameCount`  | Frames counted (only on success)                                                                              |
+| `fileSizeMb`  | Bytes received, 2 decimals. For an upload cut off at the limit, how much arrived. Absent if no file was read. |
+| `mp3`         | What the parser noticed about the file (see below); only when there is something to report                    |
+| `maxUploadMb` | The configured limit (`MAX_UPLOAD_MB`), so `fileSizeMb` is easy to compare                                    |
 
-`fileSizeMb` and `maxUploadMb` use the same unit (1 MB = 1024 × 1024 bytes). Fields that don't
-apply are left out, for example:
+`fileSizeMb` and `maxUploadMb` use the same unit (1 MB = 1024 × 1024 bytes).
+
+**Log level of `request completed`** tells you where to look:
+
+| Level   | Meaning                                                                                                                |
+| ------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `info`  | Success, an ordinary client mistake (`NOT_MP3`, `FILE_TOO_LARGE`, ...), or only benign junk at the start/end of a file |
+| `warn`  | A file that looks damaged (`RESYNC`, `TRUNCATED_FINAL_FRAME`), a client that disconnected, or an unrecognised 4xx      |
+| `error` | `UNEXPECTED`: something we did not anticipate                                                                          |
+
+**`mp3` (streaming endpoint `/file-upload` only):** `anomalies` lists `LEADING_JUNK`, `RESYNC`,
+`TRAILING_JUNK` and/or `TRUNCATED_FINAL_FRAME`, next to counters such as `resyncCount`,
+`resyncSkippedBytes`, `trailingJunkBytes` and `truncatedFinalFrameBytes`. For example a file with
+400 wiped bytes in the middle:
 
 ```text
-"res":{"statusCode":400,"fileSizeMb":0,"maxUploadMb":200}   not an MP3 (a tiny file rounds to 0)
-"res":{"statusCode":413,"maxUploadMb":1}                    rejected early from Content-Length, body never read
+"res":{"statusCode":200,"frameCount":6087,"fileSizeMb":1.39,"mp3":{"anomalies":["RESYNC"],"resyncCount":1,"resyncSkippedBytes":522,...},"maxUploadMb":200}
 ```
 
-Two more cases to know about: a `413` from a file that streamed past the limit (a small
-`Content-Length`, then more data than the limit) also has no `fileSizeMb`, so it looks like the early
-`413` above; and a `400` for "No file uploaded" has no `fileSizeMb` either, because no file was read.
+It is also included when a file is rejected as `NOT_MP3`, to show why (for example an ID3 tag that
+claims to be larger than the whole file).
 
-Logging is on when running the server (`npm run dev` / `npm start`) and off in the tests.
+Handy queries (with [`jq`](https://jqlang.github.io/jq/)):
+
+```bash
+npm start | jq -c 'select(.level >= 40)'                                                 # warnings and errors
+npm start | jq -c 'select(.msg == "request completed" and .res.errorCode == "UNEXPECTED")' # unexpected failures
+npm start | jq -c 'select(.res.mp3.anomalies != null) | .res'                            # files with anomalies
+```
+
+Logging is on when running the server (`npm run dev` / `npm start`) and off in the tests. A crash
+outside any request (an unhandled rejection or uncaught exception) is logged at `fatal` before the
+process exits.
 
 ## Test and check
 
