@@ -11,6 +11,25 @@ import {
 
 const EMPTY = Buffer.alloc(0);
 
+/** Things worth noticing about a file that was still counted successfully. */
+export type Mp3Anomaly =
+  | 'LEADING_JUNK' // bytes before the first frame (after any ID3v2 tag)
+  | 'RESYNC' // lost sync mid-file and skipped bytes to find the next frame
+  | 'TRAILING_JUNK' // bytes after the last complete frame
+  | 'TRUNCATED_FINAL_FRAME'; // the file ends part-way through a frame
+
+export interface Mp3Diagnostics {
+  anomalies: Mp3Anomaly[];
+  id3v2Bytes: number;
+  id3v1Present: boolean;
+  metadataFrameSkipped: boolean;
+  leadingJunkBytes: number;
+  resyncCount: number;
+  resyncSkippedBytes: number;
+  trailingJunkBytes: number;
+  truncatedFinalFrameBytes: number;
+}
+
 /**
  * Counts MPEG-1 Layer III frames incrementally as bytes arrive, so nothing is
  * written to disk and memory use is constant whatever the file size.
@@ -44,6 +63,18 @@ export class Mp3FrameStreamCounter {
   private probe: Buffer | undefined; // start of the first frame, for Xing detection
   private probeHeader: FrameHeader | undefined;
 
+  // Diagnostics (observations only; they never change the count)
+  private pendingJunk = 0; // bytes skipped since the last frame ended
+  private anyFrameStarted = false;
+  private currentFrameLength = 0;
+  private id3v2Bytes = 0;
+  private id3v1Present = false;
+  private leadingJunkBytes = 0;
+  private resyncCount = 0;
+  private resyncSkippedBytes = 0;
+  private trailingJunkBytes = 0;
+  private truncatedFinalFrameBytes = 0;
+
   push(chunk: Uint8Array): void {
     if (this.finished) throw new Error('push() called after finish()');
     const data = Buffer.from(chunk.buffer, chunk.byteOffset, chunk.length);
@@ -70,6 +101,28 @@ export class Mp3FrameStreamCounter {
     return this.bytes;
   }
 
+  /** What was noticed while parsing. Complete once `finish()` has been called. */
+  get diagnostics(): Mp3Diagnostics {
+    const anomalies: Mp3Anomaly[] = [];
+    if (this.leadingJunkBytes > 0) anomalies.push('LEADING_JUNK');
+    if (this.resyncCount > 0) anomalies.push('RESYNC');
+    if (this.trailingJunkBytes > 0) anomalies.push('TRAILING_JUNK');
+    if (this.truncatedFinalFrameBytes > 0) {
+      anomalies.push('TRUNCATED_FINAL_FRAME');
+    }
+    return {
+      anomalies,
+      id3v2Bytes: this.id3v2Bytes,
+      id3v1Present: this.id3v1Present,
+      metadataFrameSkipped: this.skippedMetadata,
+      leadingJunkBytes: this.leadingJunkBytes,
+      resyncCount: this.resyncCount,
+      resyncSkippedBytes: this.resyncSkippedBytes,
+      trailingJunkBytes: this.trailingJunkBytes,
+      truncatedFinalFrameBytes: this.truncatedFinalFrameBytes,
+    };
+  }
+
   /** Ends the stream and returns the frame count. Throws if no frames were found. */
   finish(): number {
     if (this.finished) throw new Error('finish() called twice');
@@ -85,6 +138,9 @@ export class Mp3FrameStreamCounter {
       this.started = true;
       this.consume(leftover);
     }
+
+    this.id3v1Present = hasId3v1;
+    this.finalizeDiagnostics(); // before the throw, so a rejected file is still described
 
     if (this.frames === 0) {
       throw new InvalidMp3Error('No MPEG-1 Layer III frames found in file');
@@ -108,6 +164,7 @@ export class Mp3FrameStreamCounter {
       this.started = true;
       const tagSize = parseId3v2TagSize(data);
       if (tagSize > 0) {
+        this.id3v2Bytes = tagSize;
         i = ID3V2_HEADER_SIZE;
         this.skip = tagSize - ID3V2_HEADER_SIZE;
       }
@@ -129,6 +186,7 @@ export class Mp3FrameStreamCounter {
       }
       const header = parseFrameHeader(data, i);
       if (!header) {
+        this.pendingJunk += 1;
         i += 1; // not a frame here: re-sync
         continue;
       }
@@ -138,6 +196,18 @@ export class Mp3FrameStreamCounter {
   }
 
   private startFrame(headerBytes: Buffer, header: FrameHeader): void {
+    if (this.pendingJunk > 0) {
+      if (this.anyFrameStarted) {
+        this.resyncCount += 1;
+        this.resyncSkippedBytes += this.pendingJunk;
+      } else {
+        this.leadingJunkBytes += this.pendingJunk;
+      }
+      this.pendingJunk = 0;
+    }
+    this.anyFrameStarted = true;
+    this.currentFrameLength = header.frameLength;
+
     this.frameActive = true;
     this.frameIsMetadata = false;
     this.skip = header.frameLength - HEADER_SIZE;
@@ -156,6 +226,21 @@ export class Mp3FrameStreamCounter {
       this.frameIsMetadata = containsMetadataTag(this.probe, this.probeHeader);
       this.probe = undefined;
       this.probeHeader = undefined;
+    }
+  }
+
+  /** Called once at the end of the stream to classify whatever is left over. */
+  private finalizeDiagnostics(): void {
+    const unparsed = this.pendingJunk + this.carry.length;
+    if (this.anyFrameStarted) {
+      this.trailingJunkBytes = unparsed;
+    } else {
+      this.leadingJunkBytes += unparsed; // no frame was ever found
+    }
+    this.pendingJunk = 0;
+
+    if (this.frameActive) {
+      this.truncatedFinalFrameBytes = this.currentFrameLength - this.skip;
     }
   }
 

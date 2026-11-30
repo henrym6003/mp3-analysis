@@ -14,6 +14,17 @@ try {
 
 const app = await buildApp({ logger: true, maxUploadMb });
 
+// Last-resort catch-all for anything that escapes a request. Node would crash
+// anyway; this writes a structured log line first so the cause is not lost.
+process.on('unhandledRejection', (reason) => {
+  app.log.fatal({ err: reason }, 'unhandled promise rejection');
+  process.exit(1);
+});
+process.on('uncaughtException', (error, origin) => {
+  app.log.fatal({ err: error, origin }, 'uncaught exception');
+  process.exit(1);
+});
+
 try {
   await app.listen({ port, host: '0.0.0.0' });
 } catch (error) {

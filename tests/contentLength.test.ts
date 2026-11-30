@@ -28,6 +28,7 @@ describe('POST /file-upload Content-Length handling', () => {
     expect(response.statusCode).toBe(411);
     expect(response.json()).toEqual({
       error: 'Content-Length header is required',
+      code: 'LENGTH_REQUIRED',
     });
     expect(response.headers.connection).toBe('close');
   });
@@ -45,6 +46,7 @@ describe('POST /file-upload Content-Length handling', () => {
       expect(response.statusCode).toBe(400);
       expect(response.json()).toEqual({
         error: 'Invalid Content-Length header',
+        code: 'INVALID_CONTENT_LENGTH',
       });
     },
   );
@@ -58,7 +60,10 @@ describe('POST /file-upload Content-Length handling', () => {
     });
 
     expect(response.statusCode).toBe(413);
-    expect(response.json()).toEqual({ error: 'File is too large' });
+    expect(response.json()).toEqual({
+      error: 'File is too large',
+      code: 'FILE_TOO_LARGE',
+    });
     expect(response.headers.connection).toBe('close');
   });
 
@@ -75,6 +80,7 @@ describe('POST /file-upload Content-Length handling', () => {
     expect(response.statusCode).toBe(400);
     expect(response.json()).toEqual({
       error: 'No MPEG-1 Layer III frames found in file',
+      code: 'NOT_MP3',
     });
   });
 
@@ -89,6 +95,9 @@ describe('POST /file-upload Content-Length handling', () => {
     });
 
     expect(response.statusCode).toBe(413);
-    expect(response.json()).toEqual({ error: 'File is too large' });
+    expect(response.json()).toEqual({
+      error: 'File is too large',
+      code: 'FILE_TOO_LARGE',
+    });
   });
 });

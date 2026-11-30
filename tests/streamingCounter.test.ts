@@ -114,3 +114,112 @@ describe('Mp3FrameStreamCounter', () => {
     });
   });
 });
+
+describe('Mp3FrameStreamCounter diagnostics', () => {
+  /** Runs the counter and returns its diagnostics (even if finish() throws). */
+  function diagnose(data: Buffer, chunkSize = data.length || 1) {
+    const counter = new Mp3FrameStreamCounter();
+    for (let i = 0; i < data.length; i += chunkSize) {
+      counter.push(data.subarray(i, i + chunkSize));
+    }
+    try {
+      counter.finish();
+    } catch {
+      // diagnostics describe a rejected file too
+    }
+    return counter.diagnostics;
+  }
+
+  it('reports nothing for a clean file', () => {
+    const d = diagnose(
+      Buffer.concat([
+        id3v2Tag(50),
+        xingFrame('Info'),
+        frame(),
+        frame(),
+        id3v1Tag(),
+      ]),
+    );
+    expect(d.anomalies).toEqual([]);
+    expect(d).toMatchObject({
+      id3v2Bytes: 60,
+      id3v1Present: true,
+      metadataFrameSkipped: true,
+    });
+  });
+
+  it('reports leading junk before the first frame (but not the ID3v2 tag)', () => {
+    const d = diagnose(
+      Buffer.concat([id3v2Tag(20), Buffer.alloc(7, 0x11), frame()]),
+    );
+    expect(d.anomalies).toEqual(['LEADING_JUNK']);
+    expect(d.leadingJunkBytes).toBe(7);
+  });
+
+  it('reports a mid-file re-sync with the number of bytes skipped', () => {
+    const d = diagnose(
+      Buffer.concat([frame(), Buffer.alloc(30, 0x11), frame()]),
+    );
+    expect(d.anomalies).toEqual(['RESYNC']);
+    expect(d).toMatchObject({ resyncCount: 1, resyncSkippedBytes: 30 });
+  });
+
+  it('reports trailing junk after the last frame', () => {
+    const d = diagnose(
+      Buffer.concat([frame(), frame(), Buffer.alloc(300, 0x11)]),
+    );
+    expect(d.anomalies).toEqual(['TRAILING_JUNK']);
+    expect(d.trailingJunkBytes).toBe(300);
+  });
+
+  it('reports how much of a truncated final frame arrived', () => {
+    const d = diagnose(Buffer.concat([frame(), frame().subarray(0, 200)]));
+    expect(d.anomalies).toEqual(['TRUNCATED_FINAL_FRAME']);
+    expect(d.truncatedFinalFrameBytes).toBe(200);
+  });
+
+  it('describes a file that was rejected as not an MP3', () => {
+    const d = diagnose(Buffer.alloc(1000, 0x11));
+    expect(d.anomalies).toEqual(['LEADING_JUNK']);
+    expect(d.leadingJunkBytes).toBe(1000);
+  });
+
+  describe('gives the same diagnostics however the bytes are chunked', () => {
+    const messy = Buffer.concat([
+      id3v2Tag(50),
+      Buffer.alloc(5, 0x22), // leading junk
+      xingFrame('Xing'),
+      frame(),
+      Buffer.alloc(30, 0x11), // re-sync
+      frame(),
+      Buffer.alloc(9, 0x33), // trailing junk
+      id3v1Tag(),
+    ]);
+    const expected = diagnose(messy);
+
+    it('has the diagnostics we expect for the messy file', () => {
+      expect(expected).toMatchObject({
+        anomalies: ['LEADING_JUNK', 'RESYNC', 'TRAILING_JUNK'],
+        leadingJunkBytes: 5,
+        resyncCount: 1,
+        resyncSkippedBytes: 30,
+        trailingJunkBytes: 9,
+        id3v1Present: true,
+      });
+    });
+
+    it.each(CHUNK_SIZES)('chunk size %i', (chunkSize) => {
+      expect(diagnose(messy, chunkSize)).toEqual(expected);
+    });
+  });
+
+  it('adds no anomalies for the real sample file at any chunk size', async () => {
+    const sample = await readFile('fixtures/sample.mp3');
+    for (const chunkSize of [sample.length, 65536, 1000, 127, 13]) {
+      expect(
+        diagnose(sample, chunkSize).anomalies,
+        `chunk ${chunkSize}`,
+      ).toEqual([]);
+    }
+  });
+});

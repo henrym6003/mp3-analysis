@@ -1,5 +1,5 @@
 import type { FastifyPluginAsync } from 'fastify';
-import { HttpError } from '../httpError.js';
+import { AppError, type ErrorCode } from '../errors.js';
 import { Mp3FrameStreamCounter } from '../mp3/streamingCounter.js';
 
 interface FrameCountResponse {
@@ -43,43 +43,48 @@ export const fileUploadRoute: FastifyPluginAsync<
 
         // Close the connection after rejecting so we don't keep reading (and
         // discarding) a huge body just to reuse the socket.
-        const reject = (statusCode: number, message: string) => {
+        const reject = (code: ErrorCode) => {
           void reply.header('connection', 'close');
-          return new HttpError(statusCode, message);
+          return new AppError(code);
         };
 
         if (header === undefined) {
-          throw reject(411, 'Content-Length header is required');
+          throw reject('LENGTH_REQUIRED');
         }
         const contentLength = Number(header);
         if (!Number.isInteger(contentLength) || contentLength < 0) {
-          throw reject(400, 'Invalid Content-Length header');
+          throw reject('INVALID_CONTENT_LENGTH');
         }
         if (contentLength > maxUploadBytes + MULTIPART_OVERHEAD_ALLOWANCE) {
-          throw reject(413, 'File is too large');
+          throw reject('FILE_TOO_LARGE');
         }
       },
     },
     async (request, reply) => {
       const upload = await request.file();
       if (!upload) {
-        throw new HttpError(400, 'No file uploaded');
+        throw new AppError('NO_FILE');
       }
 
       const counter = new Mp3FrameStreamCounter();
-      // `for await` applies backpressure: we only pull the next chunk when ready.
-      for await (const chunk of upload.file) {
-        counter.push(chunk);
+      try {
+        // `for await` applies backpressure: we only pull the next chunk when ready.
+        for await (const chunk of upload.file) {
+          counter.push(chunk);
+        }
+        // Fallback limit: the plugin cuts the stream off at the limit rather than failing.
+        if (upload.file.truncated) {
+          throw new AppError('FILE_TOO_LARGE');
+        }
+        const frameCount = counter.finish();
+        reply.frameCount = frameCount; // included in the request log
+        return { frameCount };
+      } finally {
+        // Recorded on success and failure alike, so the request log (and the
+        // error handler) can say how much arrived and what was noticed about it.
+        reply.fileSizeBytes = counter.bytesReceived;
+        reply.mp3Diagnostics = counter.diagnostics;
       }
-      // Fallback limit: the plugin cuts the stream off at the limit rather than failing.
-      if (upload.file.truncated) {
-        throw new HttpError(413, 'File is too large');
-      }
-      reply.fileSizeBytes = counter.bytesReceived; // included in the request log
-
-      const frameCount = counter.finish();
-      reply.frameCount = frameCount; // included in the request log
-      return { frameCount };
     },
   );
 };

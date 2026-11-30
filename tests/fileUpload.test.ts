@@ -42,6 +42,7 @@ describe.each(['/file-upload', '/file-upload-v1'])('POST %s', (url) => {
     expect(response.statusCode).toBe(400);
     expect(response.json()).toEqual({
       error: 'No MPEG-1 Layer III frames found in file',
+      code: 'NOT_MP3',
     });
   });
 
@@ -54,7 +55,10 @@ describe.each(['/file-upload', '/file-upload-v1'])('POST %s', (url) => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect(response.json()).toEqual({ error: 'No file uploaded' });
+    expect(response.json()).toEqual({
+      error: 'No file uploaded',
+      code: 'NO_FILE',
+    });
   });
 
   it('returns 415 when the request is not multipart', async () => {
@@ -81,6 +85,7 @@ describe.each(['/file-upload', '/file-upload-v1'])('POST %s', (url) => {
       expect(response.statusCode).toBe(415);
       expect(response.json()).toEqual({
         error: 'Request must be multipart/form-data with a file field',
+        code: 'UNSUPPORTED_MEDIA_TYPE',
       });
     },
   );
@@ -94,6 +99,9 @@ describe.each(['/file-upload', '/file-upload-v1'])('POST %s', (url) => {
     });
 
     expect(response.statusCode).toBe(413);
-    expect(response.json()).toEqual({ error: 'File is too large' });
+    expect(response.json()).toEqual({
+      error: 'File is too large',
+      code: 'FILE_TOO_LARGE',
+    });
   });
 });

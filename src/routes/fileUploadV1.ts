@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import type { FastifyInstance } from 'fastify';
-import { HttpError } from '../httpError.js';
+import { AppError } from '../errors.js';
 import { countFrames, fileHandleSource } from '../mp3/frameCounter.js';
 
 interface FrameCountResponse {
@@ -27,7 +27,7 @@ export async function fileUploadV1Route(app: FastifyInstance): Promise<void> {
     async (request, reply) => {
       const upload = await request.file();
       if (!upload) {
-        throw new HttpError(400, 'No file uploaded');
+        throw new AppError('NO_FILE');
       }
 
       const dir = await mkdtemp(join(tmpdir(), 'mp3-upload-'));
@@ -36,7 +36,7 @@ export async function fileUploadV1Route(app: FastifyInstance): Promise<void> {
         await pipeline(upload.file, createWriteStream(path));
         // The multipart plugin cuts the stream off at the size limit rather than failing.
         if (upload.file.truncated) {
-          throw new HttpError(413, 'File is too large');
+          throw new AppError('FILE_TOO_LARGE');
         }
 
         const handle = await open(path, 'r');

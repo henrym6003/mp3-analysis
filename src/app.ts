@@ -1,7 +1,12 @@
 import multipart from '@fastify/multipart';
 import Fastify, { type FastifyInstance } from 'fastify';
-import { HttpError } from './httpError.js';
-import { InvalidMp3Error } from './mp3/errors.js';
+import {
+  ERROR_TABLE,
+  classifyError,
+  type ErrorCode,
+  type LogLevel,
+} from './errors.js';
+import type { Mp3Diagnostics } from './mp3/streamingCounter.js';
 import { fileUploadRoute } from './routes/fileUpload.js';
 import { fileUploadV1Route } from './routes/fileUploadV1.js';
 
@@ -21,8 +26,12 @@ declare module 'fastify' {
   interface FastifyReply {
     /** Set by the upload routes so the request log can include the result. */
     frameCount?: number;
-    /** Size of the uploaded file, once known. */
+    /** Bytes of the uploaded file received so far / in total. */
     fileSizeBytes?: number;
+    /** Set by the error handler (or a hook) when the request failed. */
+    errorCode?: ErrorCode;
+    /** What the parser noticed about the file (junk, re-syncs, truncation). */
+    mp3Diagnostics?: Mp3Diagnostics;
   }
 }
 
@@ -43,31 +52,26 @@ export const DEFAULT_MAX_UPLOAD_MB = 200;
 export const DEFAULT_REQUEST_TIMEOUT_MS = 5 * 60 * 1000;
 export const DEFAULT_CONNECTION_TIMEOUT_MS = 60 * 1000;
 
-/** Maps known failures to a status code + friendly message. */
-function toHttpError(error: unknown): { statusCode: number; message: string } {
-  if (error instanceof HttpError) {
-    return { statusCode: error.statusCode, message: error.message };
-  }
-  if (error instanceof InvalidMp3Error) {
-    return { statusCode: 400, message: error.message };
-  }
-  const { code, statusCode } = error as { code?: string; statusCode?: number };
-  switch (code) {
-    case 'FST_REQ_FILE_TOO_LARGE':
-      return { statusCode: 413, message: 'File is too large' };
-    case 'FST_INVALID_MULTIPART_CONTENT_TYPE':
-    case 'FST_ERR_CTP_INVALID_MEDIA_TYPE': // e.g. a raw body: curl --data-binary
-      return {
-        statusCode: 415,
-        message: 'Request must be multipart/form-data with a file field',
-      };
-    default:
-      // Other client errors raised by Fastify itself (bad headers, etc.) keep their 4xx.
-      if (statusCode !== undefined && statusCode >= 400 && statusCode < 500) {
-        return { statusCode, message: (error as Error).message };
-      }
-      return { statusCode: 500, message: 'Internal server error' };
-  }
+const LEVEL_RANK: Record<LogLevel, number> = { info: 0, warn: 1, error: 2 };
+
+/**
+ * Level of the "request completed" line: the worse of the error outcome and
+ * what the parser noticed. Re-syncs and truncation suggest a damaged file (warn);
+ * junk only at the start or end is common and benign (info).
+ */
+function completedLevel(reply: {
+  errorCode?: ErrorCode;
+  mp3Diagnostics?: Mp3Diagnostics;
+}): LogLevel {
+  const fromError = reply.errorCode
+    ? ERROR_TABLE[reply.errorCode].level
+    : 'info';
+  const anomalies = reply.mp3Diagnostics?.anomalies ?? [];
+  const fromFile: LogLevel =
+    anomalies.includes('RESYNC') || anomalies.includes('TRUNCATED_FINAL_FRAME')
+      ? 'warn'
+      : 'info';
+  return LEVEL_RANK[fromError] >= LEVEL_RANK[fromFile] ? fromError : fromFile;
 }
 
 export async function buildApp(
@@ -80,20 +84,34 @@ export async function buildApp(
     connectionTimeout:
       options.connectionTimeoutMs ?? DEFAULT_CONNECTION_TIMEOUT_MS,
     requestTimeout: options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
+    // We log "incoming request" / "request completed" ourselves (see hooks below)
+    // so the completed line can be logged at warn when a file looks damaged.
+    disableRequestLogging: true,
     logger: options.logger
       ? {
           ...(options.logStream && { stream: options.logStream }),
           serializers: {
-            // Extends the `res` object of the "request completed" log line with
-            // the result, the file size and the configured upload limit.
+            // The `res` object of the "request completed" log line: status, the
+            // error code or result, the file size, anything odd about the file,
+            // and the configured upload limit.
             res: (reply) => ({
               statusCode: reply.statusCode,
+              ...(reply.errorCode !== undefined && {
+                errorCode: reply.errorCode,
+              }),
               ...(reply.frameCount !== undefined && {
                 frameCount: reply.frameCount,
               }),
               ...(reply.fileSizeBytes !== undefined && {
                 fileSizeMb: toMb(reply.fileSizeBytes),
               }),
+              // Only when there is something to say: anomalies, or a file we
+              // rejected as not an MP3 (e.g. an ID3 tag that swallowed the whole file).
+              ...(reply.mp3Diagnostics &&
+                (reply.mp3Diagnostics.anomalies.length > 0 ||
+                  reply.errorCode === 'NOT_MP3') && {
+                  mp3: reply.mp3Diagnostics,
+                }),
               maxUploadMb,
             }),
           },
@@ -102,15 +120,57 @@ export async function buildApp(
   });
   app.decorateReply('frameCount', undefined);
   app.decorateReply('fileSizeBytes', undefined);
+  app.decorateReply('errorCode', undefined);
+  app.decorateReply('mp3Diagnostics', undefined);
+
+  app.addHook('onRequest', async (request) => {
+    request.log.info({ req: request }, 'incoming request');
+  });
+  app.addHook('onResponse', async (request, reply) => {
+    request.log[completedLevel(reply)](
+      { res: reply, responseTime: reply.elapsedTime },
+      'request completed',
+    );
+  });
 
   await app.register(multipart, {
     limits: { files: 1, fileSize: maxUploadBytes },
   });
 
+  // The one place every failure passes through. It classifies the error into a
+  // stable code (src/errors.ts), answers the client with a safe message and
+  // that code, and logs the underlying detail for anything we do not yet fully
+  // understand. See README-decisions.md ("Iterating on UNEXPECTED errors").
   app.setErrorHandler((error, request, reply) => {
-    const { statusCode, message } = toHttpError(error);
-    if (statusCode >= 500) request.log.error(error);
-    return reply.status(statusCode).send({ error: message });
+    const classified = classifyError(error, {
+      clientGone: request.raw.destroyed,
+    });
+    reply.errorCode = classified.code;
+
+    if (classified.detailed) {
+      request.log[classified.level](
+        {
+          err: error,
+          errorCode: classified.code,
+          cause: classified.cause,
+          method: request.method,
+          url: request.url,
+          contentLength: request.headers['content-length'],
+          bytesReceived: reply.fileSizeBytes,
+        },
+        'request failed',
+      );
+    }
+    return reply
+      .status(classified.statusCode)
+      .send({ error: classified.message, code: classified.code });
+  });
+
+  app.setNotFoundHandler((_request, reply) => {
+    reply.errorCode = 'NOT_FOUND';
+    return reply
+      .status(ERROR_TABLE.NOT_FOUND.statusCode)
+      .send({ error: ERROR_TABLE.NOT_FOUND.message, code: 'NOT_FOUND' });
   });
 
   await app.register(fileUploadRoute, { maxUploadBytes });
